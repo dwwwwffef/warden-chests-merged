@@ -35,7 +35,7 @@ final class HumanStyle {
     private static final int MAX_HOLDOUT_STEPS = 200;
     private static final int MIN_HOLDOUT_FOR_VALIDATION = 60;
 
-    static final long TARGET_CLEAN_SAMPLES = 2400L;
+    static final long TARGET_CLEAN_SAMPLES = 4800L;
     static final float MIN_VALIDATION_ACCURACY = 0.90f;
 
     static final class ValidationStep {

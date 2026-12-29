@@ -742,20 +742,22 @@ final class HumanWalker {
      * @return 0 = clear, 1 = 1-block step (jumpable), 2 = wall >= 2 blocks (must steer/strafe)
      */
     private static int classifyObstacle(World world, ClientPlayerEntity player, Vec3d moveDir) {
-        double reach = 1.05;
-        Vec3d footStart = new Vec3d(player.getX(), player.getY() + 0.35, player.getZ());
-        Vec3d headStart = new Vec3d(player.getX(), player.getY() + 1.35, player.getZ());
-        Vec3d topStart = new Vec3d(player.getX(), player.getY() + 2.05, player.getZ());
+        double reach = 1.1;
+        double py = player.getY();
+        Vec3d footStart = new Vec3d(player.getX(), py + 0.35, player.getZ());
+        Vec3d headStart = new Vec3d(player.getX(), py + 1.35, player.getZ());
+        Vec3d topStart = new Vec3d(player.getX(), py + 2.05, player.getZ());
 
-        boolean footHit = isBlockedAhead(world, player, footStart, moveDir, reach, player.getY() + 0.05, player.getY() + 0.95);
+        boolean footHit = isBlockedAhead(world, player, footStart, moveDir, reach, py + 0.05, py + 0.98);
         if (!footHit) {
-            // Still check chest/head overhang collision
-            boolean headHit = isBlockedAhead(world, player, headStart, moveDir, reach, player.getY() + 1.05, player.getY() + 1.78);
+            // Check chest/head overhang and fences/walls sticking up from below
+            boolean headHit = isBlockedAhead(world, player, headStart, moveDir, reach, py + 1.02, py + 1.80);
             return headHit ? 2 : 0;
         }
 
-        boolean chestHit = isBlockedAhead(world, player, headStart, moveDir, reach, player.getY() + 1.05, player.getY() + 1.85);
-        boolean jumpHeadroomHit = isBlockedAhead(world, player, topStart, moveDir, reach, player.getY() + 1.85, player.getY() + 2.55);
+        // Verify whether the collision actually fits under a normal 1-block jump (fences/walls are 1.5 blocks tall)
+        boolean chestHit = isBlockedAhead(world, player, headStart, moveDir, reach, py + 1.02, py + 1.85);
+        boolean jumpHeadroomHit = isBlockedAhead(world, player, topStart, moveDir, reach, py + 1.85, py + 2.55);
         return (!chestHit && !jumpHeadroomHit) ? 1 : 2;
     }
 
@@ -767,18 +769,28 @@ final class HumanWalker {
         if (hit.getType() == HitResult.Type.BLOCK) {
             return true;
         }
-        // Check AABB overlap directly at probe point so thin blocks / corners / fences are caught reliably
-        Vec3d probe = start.add(dir.multiply(0.72));
-        Box body = new Box(probe.x - 0.28, minY, probe.z - 0.28, probe.x + 0.28, maxY, probe.z + 0.28);
+        // Sweep player-width AABBs along the path (near + far) and scan one block lower
+        // so fences, walls, iron bars, glass panes, stairs, slabs & trapdoors are reliably caught.
+        double[] steps = {0.48, 0.88};
         BlockPos.Mutable bp = new BlockPos.Mutable();
-        for (int by = MathHelper.floor(body.minY); by <= MathHelper.floor(body.maxY); by++) {
-            for (int bx = MathHelper.floor(body.minX); bx <= MathHelper.floor(body.maxX); bx++) {
-                for (int bz = MathHelper.floor(body.minZ); bz <= MathHelper.floor(body.maxZ); bz++) {
-                    BlockState state = world.getBlockState(bp.set(bx, by, bz));
-                    if (state.isAir()) continue;
-                    for (Box part : state.getCollisionShape(world, bp).getBoundingBoxes()) {
-                        if (part.offset(bx, by, bz).intersects(body)) {
-                            return true;
+        for (double step : steps) {
+            Vec3d probe = start.add(dir.multiply(step));
+            Box body = new Box(probe.x - 0.31, minY, probe.z - 0.31, probe.x + 0.31, maxY, probe.z + 0.31);
+            int y0 = MathHelper.floor(body.minY) - 1; // fences/walls extend 0.5 blocks above their pos
+            int y1 = MathHelper.floor(body.maxY);
+            int x0 = MathHelper.floor(body.minX);
+            int x1 = MathHelper.floor(body.maxX);
+            int z0 = MathHelper.floor(body.minZ);
+            int z1 = MathHelper.floor(body.maxZ);
+            for (int by = y0; by <= y1; by++) {
+                for (int bx = x0; bx <= x1; bx++) {
+                    for (int bz = z0; bz <= z1; bz++) {
+                        BlockState state = world.getBlockState(bp.set(bx, by, bz));
+                        if (state.isAir()) continue;
+                        for (Box part : state.getCollisionShape(world, bp).getBoundingBoxes()) {
+                            if (part.offset(bx, by, bz).intersects(body)) {
+                                return true;
+                            }
                         }
                     }
                 }
@@ -788,8 +800,8 @@ final class HumanWalker {
     }
 
     /**
-     * Scans multiple candidate angles around the player and picks the clearest direction
-     * that also progresses toward the active goal.
+     * Scans multiple candidate angles around the player and picks the clearest passable direction
+     * (checking fences/partial blocks with AABB sweeps) that also progresses toward the active goal.
      * @return {bestAngleDeg, bestClearance}
      */
     private static double[] pickBestEscapeDirection(World world, ClientPlayerEntity player, Vec3d moveDir, Vec3d goalDir) {
@@ -808,6 +820,13 @@ final class HumanWalker {
             BlockHitResult hit = world.raycast(new RaycastContext(
                     start, end, RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, player));
             double clearance = hit.getType() == HitResult.Type.MISS ? 4.0 : start.distanceTo(hit.getPos());
+            // Penalize directions immediately blocked by fences/walls/partial blocks
+            int obs = classifyObstacle(world, player, testDir);
+            if (obs >= 2) {
+                clearance = Math.min(clearance, 0.7);
+            } else if (obs == 1) {
+                clearance *= 0.75;
+            }
             double goalAlign = testDir.x * goalDir.x + testDir.z * goalDir.z;
             double score = clearance * 1.1 + goalAlign * 1.6;
             if (score > bestScore) {
