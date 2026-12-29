@@ -22,6 +22,8 @@ final class Travel {
     private static final Pattern NUMBER = Pattern.compile("(\\d+)\\s*сек");
     private static long until;
     private static long tpDelayUntilMs;
+    private static net.minecraft.util.math.Vec3d tpSentPos;
+    private static net.minecraft.world.World tpSentWorld;
     private static boolean wasAlive;
     private static boolean diedInPvp;
     private static boolean wasAttackPressed;
@@ -53,6 +55,10 @@ final class Travel {
         return (int) Math.max(0, (tpDelayUntilMs - System.currentTimeMillis() + 999L) / 1000L);
     }
 
+    static boolean isTpWaiting() {
+        return tpWaitSeconds() > 0;
+    }
+
     static boolean isInPvp() {
         return pvpSeconds() > 0;
     }
@@ -71,6 +77,9 @@ final class Travel {
                     diedInPvp = true;
                 }
             }
+            tpDelayUntilMs = 0;
+            tpSentPos = null;
+            tpSentWorld = null;
             wasAttackPressed = false;
             clearPending();
             return;
@@ -83,6 +92,17 @@ final class Travel {
                 diedInPvp = false;
             }
         }
+        // Clear TP delay immediately if teleport actually happened (works for 0s..7s TP delays)
+        if (tpDelayUntilMs > 0 && tpSentPos != null) {
+            boolean worldChanged = client.world != tpSentWorld;
+            double jumped = player.getEntityPos().distanceTo(tpSentPos);
+            if (worldChanged || jumped > 15.0) {
+                tpDelayUntilMs = 0;
+                tpSentPos = null;
+                tpSentWorld = null;
+            }
+        }
+
         boolean attackPressed = client.options.attackKey.isPressed();
         if (attackPressed && !wasAttackPressed && client.crosshairTarget != null
                 && client.crosshairTarget.getType() == HitResult.Type.ENTITY) {
@@ -117,7 +137,7 @@ final class Travel {
             String curAnarchy = ChestTracker.currentAnarchy(client);
             String targetDigits = extractDigits(pendingAnarchy);
             boolean arrived = targetDigits.isEmpty() || targetDigits.equals(curAnarchy);
-            if (arrived && pvpSeconds() == 0 && tpWaitSeconds() == 0) {
+            if (arrived && pvpSeconds() == 0 && !isTpWaiting()) {
                 String cmd = pendingCommand;
                 clearPending();
                 send(client, cmd, false);
@@ -135,7 +155,7 @@ final class Travel {
         if (aRaw.isEmpty()) {
             return send(client, cRaw, allowDuringPvp);
         }
-        if (!allowDuringPvp && (pvpSeconds() > 0 || tpWaitSeconds() > 0)) {
+        if (!allowDuringPvp && (pvpSeconds() > 0 || isTpWaiting())) {
             notifyWaiting(client, aRaw + " → " + cRaw);
             return false;
         }
@@ -173,7 +193,7 @@ final class Travel {
             client.player.sendMessage(Text.literal("Команда не задана: J → База и авто → Команды"), true);
             return false;
         }
-        if (!allowDuringPvp && (pvpSeconds() > 0 || tpWaitSeconds() > 0)) {
+        if (!allowDuringPvp && (pvpSeconds() > 0 || isTpWaiting())) {
             notifyWaiting(client, raw);
             return false;
         }
@@ -186,8 +206,10 @@ final class Travel {
             }
         }
         if (sent) {
-            // Respect server-side teleport warmup/cooldown before issuing another teleport
-            tpDelayUntilMs = System.currentTimeMillis() + 4_000L;
+            // Max 7s server teleport warmup; clears immediately once player actually teleports
+            tpSentPos = client.player.getEntityPos();
+            tpSentWorld = client.world;
+            tpDelayUntilMs = System.currentTimeMillis() + 7_000L;
         }
         return sent;
     }

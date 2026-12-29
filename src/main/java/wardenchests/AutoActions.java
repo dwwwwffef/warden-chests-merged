@@ -30,6 +30,7 @@ final class AutoActions {
     enum Phase {
         IDLE,
         WAITING_PVP_HOME,
+        WAITING_HOME_ARRIVAL,
         WAITING_PVP_STORAGE,
         WALKING_STORAGE,
         TRANSFER_STORAGE,
@@ -46,6 +47,8 @@ final class AutoActions {
     private static int transferDelayTicks;
     private static int respawnDelayTicks = -1;
     private static long lastHomeTpMs;
+    private static Vec3d homeTpStartPos;
+    private static net.minecraft.world.World homeTpStartWorld;
     private static boolean autoTriggered;
     private static String homeReason = "";
 
@@ -75,6 +78,7 @@ final class AutoActions {
         return switch (phase) {
             case IDLE -> "Ожидание";
             case WAITING_PVP_HOME -> "Жду PvP → домой (" + homeReason + ")";
+            case WAITING_HOME_ARRIVAL -> "Жду ТП домой…";
             case WAITING_PVP_STORAGE -> "Жду PvP → склад";
             case WALKING_STORAGE -> "Иду к складу";
             case TRANSFER_STORAGE -> "Выгрузка в склад";
@@ -112,6 +116,8 @@ final class AutoActions {
         currentTarget = null;
         waitTicks = 0;
         homeReason = "";
+        homeTpStartPos = null;
+        homeTpStartWorld = null;
         HumanWalker.stop(client);
     }
 
@@ -170,8 +176,9 @@ final class AutoActions {
                 }
             }
 
-            // Auto base logistics when NOT in city and PvP is clear
-            if (cfg.autoBaseLogistics && !inCity && !Travel.isInPvp() && client.currentScreen == null) {
+            // Auto base logistics when near base (NOT in city) and PvP is clear
+            if (cfg.autoBaseLogistics && !inCity && !Travel.isInPvp() && client.currentScreen == null
+                    && isNearBaseChests(client, 24.0)) {
                 if (freeMain <= cfg.freeSlots && !allStoragePositions(client).isEmpty()) {
                     startStorageCycle(client, false);
                     return;
@@ -183,20 +190,46 @@ final class AutoActions {
         // 4. Active state machine (ALL teleports & base chest work wait for pvpSeconds == 0!)
         switch (phase) {
             case WAITING_PVP_HOME -> {
-                if (Travel.isInPvp()) {
+                if (Travel.isInPvp() || Travel.isTpWaiting()) {
                     Travel.notifyWaiting(client, "авто-ТП домой (" + homeReason + ")");
                     return;
                 }
+                homeTpStartPos = player.getEntityPos();
+                homeTpStartWorld = client.world;
                 if (Travel.sendWithAnarchy(client, cfg.homeAnarchy, cfg.homeCommand, false)) {
                     lastHomeTpMs = System.currentTimeMillis();
                     say(client, "Авто-ТП домой: " + homeReason);
                     if (cfg.autoBaseLogistics && !allStoragePositions(client).isEmpty()) {
-                        chestIdx = 0;
-                        phase = Phase.WAITING_PVP_STORAGE;
+                        waitTicks = 0;
+                        phase = Phase.WAITING_HOME_ARRIVAL;
                     } else {
                         cancel(client);
                     }
                 } else {
+                    cancel(client);
+                }
+            }
+            case WAITING_HOME_ARRIVAL -> {
+                if (Travel.isInPvp()) {
+                    // Combat interrupted teleport warmup — go back to waiting for PvP clear
+                    phase = Phase.WAITING_PVP_HOME;
+                    waitTicks = 0;
+                    return;
+                }
+                boolean nearBase = isNearBaseChests(client, 24.0);
+                boolean worldChanged = homeTpStartWorld != null && client.world != homeTpStartWorld;
+                boolean jumped = homeTpStartPos != null && player.getEntityPos().distanceTo(homeTpStartPos) > 15.0;
+                boolean arrived = nearBase || ((worldChanged || jumped) && !ChestTracker.nearCity(client));
+                if (arrived) {
+                    chestIdx = 0;
+                    waitTicks = 0;
+                    phase = Phase.WAITING_PVP_STORAGE;
+                    return;
+                }
+                waitTicks++;
+                // Allow up to 12 seconds for 0..7s server TP delay + chunk loading
+                if (waitTicks > 240) {
+                    say(client, "Не подтверждено прибытие домой — отмена цикла");
                     cancel(client);
                 }
             }
@@ -275,7 +308,7 @@ final class AutoActions {
                 }
             }
             case WAITING_PVP_RETURN -> {
-                if (Travel.isInPvp()) {
+                if (Travel.isInPvp() || Travel.isTpWaiting()) {
                     Travel.notifyWaiting(client, "возврат на вардена");
                     return;
                 }
@@ -284,6 +317,22 @@ final class AutoActions {
             }
             default -> cancel(client);
         }
+    }
+
+    private static boolean isNearBaseChests(MinecraftClient client, double maxDist) {
+        if (client.player == null) return false;
+        double maxSq = maxDist * maxDist;
+        for (BlockPos pos : allStoragePositions(client)) {
+            if (client.player.squaredDistanceTo(Vec3d.ofCenter(pos)) <= maxSq) {
+                return true;
+            }
+        }
+        for (BlockPos pos : allSupplyPositions(client)) {
+            if (client.player.squaredDistanceTo(Vec3d.ofCenter(pos)) <= maxSq) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void finishStorageThenSupply(MinecraftClient client, ChestConfig cfg) {
