@@ -21,6 +21,9 @@ import wardenchests.mixin.BossBarHudAccessor;
 final class Travel {
     private static final Pattern NUMBER = Pattern.compile("(\\d+)\\s*сек");
     private static long until;
+    private static long tpDelayUntilMs;
+    private static boolean wasAlive;
+    private static boolean diedInPvp;
     private static boolean wasAttackPressed;
     private static long lastWaitNoticeMs;
 
@@ -46,17 +49,39 @@ final class Travel {
         return (int) Math.max(0, (until - System.currentTimeMillis() + 999L) / 1000L);
     }
 
+    static int tpWaitSeconds() {
+        return (int) Math.max(0, (tpDelayUntilMs - System.currentTimeMillis() + 999L) / 1000L);
+    }
+
     static boolean isInPvp() {
         return pvpSeconds() > 0;
     }
 
     static void tick(MinecraftClient client) {
         ClientPlayerEntity player = client.player;
-        if (player == null || !player.isAlive()) {
-            until = 0;
+        if (player == null) {
             wasAttackPressed = false;
             clearPending();
             return;
+        }
+        if (!player.isAlive()) {
+            if (wasAlive) {
+                wasAlive = false;
+                if (until > System.currentTimeMillis()) {
+                    diedInPvp = true;
+                }
+            }
+            wasAttackPressed = false;
+            clearPending();
+            return;
+        }
+        if (!wasAlive) {
+            wasAlive = true;
+            if (diedInPvp) {
+                // Server requires a 10s wait after dying in combat before any teleport
+                until = Math.max(until, System.currentTimeMillis() + 10_000L);
+                diedInPvp = false;
+            }
         }
         boolean attackPressed = client.options.attackKey.isPressed();
         if (attackPressed && !wasAttackPressed && client.crosshairTarget != null
@@ -79,7 +104,7 @@ final class Travel {
             }
         }
 
-        // Execute queued command once we arrive on the target anarchy and PvP is clear
+        // Execute queued command once we arrive on the target anarchy and both PvP & TP delays are clear
         if (!pendingCommand.isEmpty()) {
             if (System.currentTimeMillis() > pendingExpireMs) {
                 clearPending();
@@ -92,7 +117,7 @@ final class Travel {
             String curAnarchy = ChestTracker.currentAnarchy(client);
             String targetDigits = extractDigits(pendingAnarchy);
             boolean arrived = targetDigits.isEmpty() || targetDigits.equals(curAnarchy);
-            if (arrived && pvpSeconds() == 0) {
+            if (arrived && pvpSeconds() == 0 && tpWaitSeconds() == 0) {
                 String cmd = pendingCommand;
                 clearPending();
                 send(client, cmd, false);
@@ -110,7 +135,7 @@ final class Travel {
         if (aRaw.isEmpty()) {
             return send(client, cRaw, allowDuringPvp);
         }
-        if (!allowDuringPvp && pvpSeconds() > 0) {
+        if (!allowDuringPvp && (pvpSeconds() > 0 || tpWaitSeconds() > 0)) {
             notifyWaiting(client, aRaw + " → " + cRaw);
             return false;
         }
@@ -148,7 +173,7 @@ final class Travel {
             client.player.sendMessage(Text.literal("Команда не задана: J → База и авто → Команды"), true);
             return false;
         }
-        if (!allowDuringPvp && pvpSeconds() > 0) {
+        if (!allowDuringPvp && (pvpSeconds() > 0 || tpWaitSeconds() > 0)) {
             notifyWaiting(client, raw);
             return false;
         }
@@ -159,6 +184,10 @@ final class Travel {
                 client.getNetworkHandler().sendChatCommand(text);
                 sent = true;
             }
+        }
+        if (sent) {
+            // Respect server-side teleport warmup/cooldown before issuing another teleport
+            tpDelayUntilMs = System.currentTimeMillis() + 4_000L;
         }
         return sent;
     }
@@ -183,8 +212,13 @@ final class Travel {
         long now = System.currentTimeMillis();
         if (now - lastWaitNoticeMs >= 2000L) {
             lastWaitNoticeMs = now;
-            client.player.sendMessage(
-                    Text.literal("§cPvP " + pvpSeconds() + "с §7— жду перед: " + action), true);
+            if (pvpSeconds() > 0) {
+                client.player.sendMessage(
+                        Text.literal("§cPvP " + pvpSeconds() + "с §7— жду перед: " + action), true);
+            } else {
+                client.player.sendMessage(
+                        Text.literal("§eЗадержка ТП " + tpWaitSeconds() + "с §7— жду перед: " + action), true);
+            }
         }
     }
 
