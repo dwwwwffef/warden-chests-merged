@@ -808,7 +808,7 @@ public final class ChestTracker {
         int trainPct = HumanStyle.qualityPercent();
         String accStr = String.format(Locale.ROOT, "%.0f", HumanStyle.validationPercentExact());
         x += UiTheme.badge(context, font, x, y,
-                "Обуч. " + trainPct + "% · Точн. " + accStr + "%",
+                "Обучение: " + trainPct + "% | Точность: " + accStr + "% (нужно 100% и >=90%)",
                 unlocked ? UiTheme.EMERALD : UiTheme.ACCENT, UiTheme.PANEL_BG, UiTheme.TEX_ICON_TRAINING) + 4;
         if (AutoActions.isBusy()) {
             UiTheme.badge(context, font, x, y, AutoActions.statusText(), UiTheme.AMBER, UiTheme.PANEL_BG,

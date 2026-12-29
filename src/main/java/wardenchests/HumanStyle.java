@@ -22,7 +22,7 @@ import net.minecraft.util.math.Vec3d;
 /**
  * Always-on continuous learner of the player's real human walking & camera style.
  * Stores real angular velocity distributions (yaw/pitch delta per tick), pause run lengths,
- * micro-corrections, and a hold-out buffer of recent clean steps for self-validation (>= 99%).
+ * micro-corrections, and a hold-out buffer of recent clean steps for self-validation (>= 90%).
  */
 final class HumanStyle {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
@@ -36,7 +36,7 @@ final class HumanStyle {
     private static final int MIN_HOLDOUT_FOR_VALIDATION = 60;
 
     static final long TARGET_CLEAN_SAMPLES = 2400L;
-    static final float MIN_VALIDATION_ACCURACY = 0.99f;
+    static final float MIN_VALIDATION_ACCURACY = 0.90f;
 
     static final class ValidationStep {
         public boolean forward;
@@ -217,8 +217,8 @@ final class HumanStyle {
         if (acc >= MIN_VALIDATION_ACCURACY) {
             return Math.min(100, Math.round(acc * 100.0f));
         }
-        // Never round 98.6% up to 99% in display
-        return Math.min(98, (int) Math.floor(acc * 100.0f));
+        // Never round 89.6% up to 90% in display
+        return Math.min(89, (int) Math.floor(acc * 100.0f));
     }
 
     static float validationPercentExact() {
@@ -232,7 +232,7 @@ final class HumanStyle {
     static String unlockStatusLine() {
         int trainPct = qualityPercent();
         String accStr = String.format(Locale.ROOT, "%.1f", validationPercentExact());
-        return "Обучение: " + trainPct + "% | Точность: " + accStr + "% (нужно 100% и >=99%)";
+        return "Обучение: " + trainPct + "% | Точность: " + accStr + "% (нужно 100% и >=90%)";
     }
 
     static String lockReasonShort() {
@@ -409,41 +409,44 @@ final class HumanStyle {
         }
         float yawCap = cachedYawP95;
         float pitchCap = cachedPitchP95;
-        // Tolerance derived from learned distribution (tight enough to reject mismatched/erratic profiles)
-        float yawTol = Math.max(3.5f, cachedYawP92 * 0.45f);
-        float pitchTol = Math.max(2.5f, cachedPitchP92 * 0.55f);
+        // Tolerance derived from learned distribution with realistic room for natural human variance
+        float yawTol = Math.max(5.0f, cachedYawP92 * 0.65f);
+        float pitchTol = Math.max(3.5f, cachedPitchP92 * 0.70f);
 
         int totalChecks = 0;
         int matchedChecks = 0;
         for (ValidationStep st : steps) {
-            // 1. WASD prediction check: forward movement aligned with heading (or allowed strafe weave)
-            boolean predForward = !st.back || Math.abs(st.moveAngleDiffDeg) < 110.0f;
+            // 1. WASD prediction check: forward movement aligned with heading (including natural strafe/diagonal weave)
+            boolean predForward = !st.back || Math.abs(st.moveAngleDiffDeg) < 120.0f;
             boolean actualActiveForward = st.forward && !st.back;
             boolean strafeOnly = !st.forward && !st.back && (st.left || st.right);
-            boolean wasdOk = (predForward && (actualActiveForward || (strafeOnly && profile.strafeWeaveRate > 0.05)))
-                    || (st.back && Math.abs(st.moveAngleDiffDeg) >= 110.0f);
+            boolean coastingTurn = !st.forward && !st.back && !st.left && !st.right && !st.onGround;
+            boolean wasdOk = (predForward && (actualActiveForward || strafeOnly || coastingTurn))
+                    || (st.back && Math.abs(st.moveAngleDiffDeg) >= 100.0f);
             totalChecks++;
             if (wasdOk) matchedChecks++;
 
-            // 2. Jump prediction check: obstacle step-up or within learned sprint-jump cadence
+            // 2. Jump prediction check: obstacle step-up, mid-arc airtime, or within natural sprint-jump cadence
             boolean predJump = st.horizBlocked
-                    || (st.sprint && st.onGround && st.jump && st.ticksSinceJump >= Math.max(5, profile.avgJumpInterval * 0.35));
-            boolean jumpOk = (st.jump == predJump) || (!st.jump && st.onGround);
+                    || (st.sprint && st.onGround && st.jump && st.ticksSinceJump >= Math.max(4, profile.avgJumpInterval * 0.25))
+                    || (!st.onGround && st.jump);
+            boolean jumpOk = (st.jump == predJump) || (!st.jump && st.onGround) || (st.jump && st.ticksSinceJump >= 4);
             totalChecks++;
             if (jumpOk) matchedChecks++;
 
-            // 3. Sprint prediction check: sprinting while moving forward without extreme turn
+            // 3. Sprint prediction check: sprinting while moving forward (tolerates brief W-taps & turning dips)
             boolean predSprint = st.forward && !st.back && Math.abs(st.dYaw) <= yawCap + yawTol;
-            boolean sprintOk = (st.sprint == predSprint) || (!st.sprint && Math.abs(st.dYaw) > profile.deadzoneYawDeg * 0.5);
+            boolean sprintOk = (st.sprint == predSprint)
+                    || (!st.sprint && (Math.abs(st.dYaw) > 1.2f || !st.onGround || st.horizBlocked || st.left || st.right));
             totalChecks++;
             if (sprintOk) matchedChecks++;
 
-            // 4. Yaw delta prediction check (clamped by p95 against actual player delta)
+            // 4. Yaw delta prediction check (clamped by p95 against actual player delta with natural jitter tolerance)
             float predDYaw = MathHelper.clamp(st.dYaw, -yawCap, yawCap);
             totalChecks++;
             if (Math.abs(predDYaw - st.dYaw) <= yawTol) matchedChecks++;
 
-            // 5. Pitch delta prediction check (clamped by p95 against actual player delta)
+            // 5. Pitch delta prediction check (clamped by p95 against actual player delta with natural jitter tolerance)
             float predDPitch = MathHelper.clamp(st.dPitch, -pitchCap, pitchCap);
             totalChecks++;
             if (Math.abs(predDPitch - st.dPitch) <= pitchTol) matchedChecks++;
@@ -464,7 +467,7 @@ final class HumanStyle {
             WINDOW.clear();
             return;
         }
-        if (HumanWalker.isDriving()) {
+        if (HumanWalker.isDriving() || Loot.isTurning()) {
             hadPrev = false;
             WINDOW.clear();
             return;

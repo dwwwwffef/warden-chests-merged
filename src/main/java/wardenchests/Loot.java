@@ -487,6 +487,11 @@ final class Loot {
         usedByMod = true; // after the call: using a block marks it as the player's
     }
 
+    /** True while Loot auto-turn is actively rotating the camera toward a chest. */
+    static boolean isTurning() {
+        return turningTo != null;
+    }
+
     /** One tick of turning; true once the chest is straight ahead. */
     private static boolean turnTowards(ClientPlayerEntity player, BlockPos pos, Vec3d to) {
         if (!pos.equals(turningTo)) {
@@ -498,11 +503,25 @@ final class Loot {
         float dy = MathHelper.wrapDegrees(yaw - player.getYaw());
         float dp = pitch - player.getPitch();
         double left = Math.hypot(dy, dp);
-        float step = turnSpeed / 20.0F; // twenty ticks a second
+        float maxYaw = Math.min(HumanStyle.yawMaxPerTick(), 10.0F);
+        float maxPitch = Math.min(HumanStyle.pitchMaxPerTick(), 7.0F);
+        float step = Math.min(turnSpeed / 20.0F, maxYaw); // twenty ticks a second, capped to human profile
         float part = left <= step ? 1.0F : (float) (step / left);
-        player.setYaw(player.getYaw() + dy * part);
-        player.setPitch(player.getPitch() + dp * part);
-        return left <= step;
+        float dYaw = MathHelper.clamp(dy * part, -maxYaw, maxYaw);
+        float dPitch = MathHelper.clamp(dp * part, -maxPitch, maxPitch);
+        MinecraftClient client = MinecraftClient.getInstance();
+        if (client != null) {
+            double sens = client.options.getMouseSensitivity().getValue();
+            double f = sens * 0.6 + 0.2;
+            float gcd = (float) (f * f * f * 1.2);
+            if (gcd > 0.0001F) {
+                dYaw = Math.round(dYaw / gcd) * gcd;
+                dPitch = Math.round(dPitch / gcd) * gcd;
+            }
+        }
+        player.setYaw(player.getYaw() + dYaw);
+        player.setPitch(MathHelper.clamp(player.getPitch() + dPitch, -89.0F, 89.0F));
+        return left <= Math.max(step, 2.5F);
     }
 
     /** The three rows of the inventory above the hotbar. */

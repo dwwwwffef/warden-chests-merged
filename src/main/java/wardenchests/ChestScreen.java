@@ -27,7 +27,7 @@ public final class ChestScreen extends Screen {
         int px = (width - PANEL_W) / 2;
         int py = Math.max(4, (height - PANEL_H) / 2);
 
-        // Hero toggle: human auto-walk (LOCKED until training == 100% AND validation >= 99%)
+        // Hero toggle: human auto-walk (LOCKED until training == 100% AND validation >= 90%)
         boolean unlocked = HumanStyle.isWalkUnlocked();
         walkButton = new UiTheme.SculkButton(px + 10, py + 29, PANEL_W - 20, 21,
                 walkLabel(),
@@ -188,7 +188,7 @@ public final class ChestScreen extends Screen {
                 HumanStyle.quality(), UiTheme.ACCENT_TEAL, UiTheme.ACCENT);
         UiTheme.progressBar(context, cardX + 12 + barW, cardY + 19, barW, 7,
                 HumanStyle.validationAccuracy(),
-                HumanStyle.validationAccuracy() >= 0.99f ? UiTheme.EMERALD : UiTheme.AMBER,
+                HumanStyle.validationAccuracy() >= HumanStyle.MIN_VALIDATION_ACCURACY ? UiTheme.EMERALD : UiTheme.AMBER,
                 UiTheme.EMERALD);
 
         HumanStyle.Profile p = HumanStyle.get();
