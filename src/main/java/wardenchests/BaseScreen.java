@@ -160,7 +160,7 @@ public final class BaseScreen extends Screen {
         String info = "Склад: " + AutoActions.allStoragePositions(client).size()
                 + " · Припасы: " + AutoActions.allSupplyPositions(client).size()
                 + " · " + labelOf(c.foodKey) + " / " + labelOf(c.potionKey);
-        context.drawTextWithShadow(context, Text.literal(textRenderer.trimToWidth(info, PANEL_W - 34)),
+        context.drawTextWithShadow(textRenderer, Text.literal(textRenderer.trimToWidth(info, PANEL_W - 34)),
                 px + 16, py + 223, UiTheme.TEXT);
 
         super.render(context, mouseX, mouseY, delta);
