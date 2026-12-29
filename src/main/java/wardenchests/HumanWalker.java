@@ -83,6 +83,8 @@ final class HumanWalker {
     private static int recoveryAttempts;
     private static long lastRerouteAtMs;
     private static BlockPos trackedGoal;
+    private static Vec3d activeOpenTarget;
+    private static double activeOpenStopDist = 3.0;
     private static Vec3d lastProgressAnchor;
     private static boolean baseGoalSkipped;
 
