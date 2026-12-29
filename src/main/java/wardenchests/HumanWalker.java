@@ -2,21 +2,31 @@ package wardenchests;
 
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
+import net.minecraft.block.BlockState;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.text.Text;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.RaycastContext;
+import net.minecraft.world.World;
 
 /**
- * Bursty, saccadic human walking & camera imitation engine.
- * Replaces robotic smooth sinusoids with:
- *  - Discrete quick flick bursts + mouse-rest hold intervals (deadzone)
- *  - Real Minecraft mouse GCD quantization (matches player's mouse sensitivity)
- *  - Replay of captured real micro-drifts from HumanStyle
- *  - Imperfect W-tap / strafe corrections / uneven sprint-jump cadence / quick glances
+ * Profile-driven human walking & camera engine with:
+ *  - Authentic replay of recorded yaw/pitch velocity distributions, pauses & micro-corrections
+ *  - p90-p95 per-tick turn-speed clamp (no instant snaps, no sluggish gliding)
+ *  - Collision raycast/AABB checks + stuck detector + multi-stage wall/corner recovery
+ *  - Strict launch lock until training == 100% AND validation accuracy >= 99%
  */
 final class HumanWalker {
+    private static final double STUCK_SPEED_THRESHOLD = 0.045;
+    private static final int STUCK_TRIGGER_TICKS = 10; // ~0.5 sec (0.4 - 0.6s window)
+    private static final int MAX_RECOVERY_ATTEMPTS = 3;
+
     private static boolean driving;
     private static int yieldTicks;
     private static int pauseTicks;
@@ -25,13 +35,29 @@ final class HumanWalker {
     private static int strafeDir;
     private static int jumpCooldown;
 
-    // Saccade / burst state for camera (no continuous robotic tracking!)
-    private static int flickTicksLeft;
-    private static float flickStepYaw;
-    private static float flickStepPitch;
+    // Profile-driven camera state (discrete adjustments + real pause runs)
+    private static int burstTicksLeft;
     private static int restTicksLeft;
     private static float glanceOffsetYaw;
     private static int glanceTicksLeft;
+
+    // Collision & stuck recovery state
+    private static double lastTickX;
+    private static double lastTickZ;
+    private static boolean hasLastPos;
+    private static int stuckTicks;
+    private static int recoveryTicksLeft;
+    private static int recoveryBackTicks;
+    private static int recoveryStrafeDir;
+    private static float recoveryYawBias;
+    private static int recoveryAttempts;
+    private static BlockPos trackedGoal;
+    private static Vec3d lastProgressAnchor;
+    private static boolean baseGoalSkipped;
+
+    // HUD lock notification badge state
+    private static String lockedNoticeText = "";
+    private static long lockedNoticeUntilMs;
 
     private HumanWalker() {
     }
@@ -40,13 +66,53 @@ final class HumanWalker {
         return driving;
     }
 
-    static void setEnabled(MinecraftClient client, boolean enabled) {
+    static boolean consumeBaseGoalSkipped() {
+        boolean v = baseGoalSkipped;
+        baseGoalSkipped = false;
+        return v;
+    }
+
+    static String lockedNoticeText() {
+        if (System.currentTimeMillis() > lockedNoticeUntilMs) {
+            return "";
+        }
+        return lockedNoticeText;
+    }
+
+    static float lockedNoticeAlpha() {
+        long left = lockedNoticeUntilMs - System.currentTimeMillis();
+        if (left <= 0) return 0.0f;
+        return left < 800L ? left / 800.0f : 1.0f;
+    }
+
+    static void notifyLocked(MinecraftClient client) {
+        String msg = HumanStyle.lockReasonShort();
+        lockedNoticeText = msg;
+        lockedNoticeUntilMs = System.currentTimeMillis() + 4000L;
+        if (client != null && client.player != null) {
+            client.player.sendMessage(Text.literal("§c[Warden] §f" + msg), true);
+        }
+    }
+
+    /** Toggles auto-walk only if BOTH 100% training AND >=99% validation pass. */
+    static boolean trySetEnabled(MinecraftClient client, boolean enabled) {
+        if (enabled && !HumanStyle.isWalkUnlocked()) {
+            ChestConfig.get().autoWalk = false;
+            ChestConfig.save();
+            stop(client);
+            notifyLocked(client);
+            return false;
+        }
         ChestConfig.get().autoWalk = enabled;
         ChestConfig.save();
         if (!enabled) {
-            releaseAll(client);
-            driving = false;
+            stop(client);
         }
+        return true;
+    }
+
+    static void setEnabled(MinecraftClient client, boolean enabled) {
+        trySetEnabled(client, enabled);
     }
 
     static void tickCityRoute(MinecraftClient client) {
@@ -55,6 +121,13 @@ final class HumanWalker {
             if (!AutoActions.isWalkingBase()) {
                 stop(client);
             }
+            return;
+        }
+        if (!HumanStyle.isWalkUnlocked()) {
+            cfg.autoWalk = false;
+            ChestConfig.save();
+            stop(client);
+            notifyLocked(client);
             return;
         }
         ClientPlayerEntity player = client.player;
@@ -74,6 +147,8 @@ final class HumanWalker {
         }
         Route.Target next = route.get(0);
         BlockPos goal = next.pos();
+        updateGoalTracking(player, goal);
+
         List<BlockPos> path = PathFinder.path(goal);
         if (path.isEmpty()) {
             stop(client);
@@ -83,10 +158,11 @@ final class HumanWalker {
         if (dist <= 3.0) {
             releaseMoveKeys(client);
             driving = true;
+            resetStuckState();
             lookHuman(client, player, next.centre(), false);
             return;
         }
-        walkAlongPath(client, path, true);
+        walkAlongPath(client, path, true, world, goal, true);
     }
 
     static boolean walkToBaseChest(MinecraftClient client, BlockPos target) {
@@ -98,6 +174,14 @@ final class HumanWalker {
             stop(client);
             return false;
         }
+        if (!HumanStyle.isWalkUnlocked()) {
+            ChestConfig.get().autoWalk = false;
+            ChestConfig.save();
+            stop(client);
+            notifyLocked(client);
+            return false;
+        }
+        updateGoalTracking(player, target);
         Vec3d center = Vec3d.ofCenter(target);
         if (player.squaredDistanceTo(center) <= 9.0) {
             stop(client);
@@ -106,14 +190,32 @@ final class HumanWalker {
         }
         List<BlockPos> path = PathFinder.path(target);
         if (!path.isEmpty()) {
-            walkAlongPath(client, path, false);
+            walkAlongPath(client, path, false, null, target, false);
         } else {
-            driveTowards(client, center, false, false);
+            driveTowards(client, center, false, false, null, target, false);
         }
         return false;
     }
 
-    private static void walkAlongPath(MinecraftClient client, List<BlockPos> path, boolean allowSprint) {
+    private static void updateGoalTracking(ClientPlayerEntity player, BlockPos goal) {
+        if (trackedGoal == null || !trackedGoal.equals(goal)) {
+            trackedGoal = goal;
+            recoveryAttempts = 0;
+            stuckTicks = 0;
+            recoveryTicksLeft = 0;
+            recoveryBackTicks = 0;
+            lastProgressAnchor = new Vec3d(player.getX(), player.getY(), player.getZ());
+        } else if (lastProgressAnchor != null) {
+            double moved = Math.hypot(player.getX() - lastProgressAnchor.x, player.getZ() - lastProgressAnchor.z);
+            if (moved > 3.5) {
+                lastProgressAnchor = new Vec3d(player.getX(), player.getY(), player.getZ());
+                recoveryAttempts = 0;
+            }
+        }
+    }
+
+    private static void walkAlongPath(MinecraftClient client, List<BlockPos> path, boolean allowSprint,
+                                      String world, BlockPos goal, boolean cityRoute) {
         ClientPlayerEntity player = client.player;
         int nearest = 0;
         double bestSq = Double.MAX_VALUE;
@@ -132,17 +234,20 @@ final class HumanWalker {
 
         boolean trailJump = nearest + 1 < path.size() && Trails.isJump(path.get(nearest), path.get(nearest + 1));
         boolean stepUp = lookPos.getY() > me.getY() || player.horizontalCollision;
-        driveTowards(client, targetVec, allowSprint && bestSq > 1.5, trailJump || stepUp);
+        driveTowards(client, targetVec, allowSprint && bestSq > 1.5, trailJump || stepUp, world, goal, cityRoute);
     }
 
-    private static void driveTowards(MinecraftClient client, Vec3d targetVec, boolean wantSprint, boolean needJump) {
+    private static void driveTowards(MinecraftClient client, Vec3d targetVec, boolean wantSprint, boolean needJump,
+                                     String world, BlockPos goal, boolean cityRoute) {
         ClientPlayerEntity player = client.player;
+        World level = client.world;
         HumanStyle.Profile s = HumanStyle.get();
         ThreadLocalRandom rng = ThreadLocalRandom.current();
 
         if (yieldTicks > 0) {
             yieldTicks--;
             driving = false;
+            hasLastPos = false;
             return;
         }
         if (client.options.backKey.isPressed() && !driving) {
@@ -153,15 +258,121 @@ final class HumanWalker {
         driving = true;
         if (jumpCooldown > 0) jumpCooldown--;
 
-        // Brief human hesitation / micro-pause
+        // Measure actual horizontal progress since last tick (stuck detection)
+        double curX = player.getX();
+        double curZ = player.getZ();
+        double horizSpeed = hasLastPos ? Math.hypot(curX - lastTickX, curZ - lastTickZ) : 1.0;
+        lastTickX = curX;
+        lastTickZ = curZ;
+        hasLastPos = true;
+
+        // Proactive collision check along movement vector (foot & head level)
+        Vec3d toTarget = new Vec3d(targetVec.x - curX, 0.0, targetVec.z - curZ);
+        Vec3d moveDir = toTarget.lengthSquared() > 1.0e-4 ? toTarget.normalize() : horizontalLookVec(player.getYaw());
+        int obstacleAhead = level != null ? classifyObstacle(level, player, moveDir) : 0;
+
+        // Update stuck detector whenever we are trying to move forward
+        boolean tryingToMove = client.options.forwardKey.isPressed() || recoveryTicksLeft > 0;
+        if (tryingToMove && pauseTicks <= 0) {
+            if (horizSpeed < STUCK_SPEED_THRESHOLD || (player.horizontalCollision && obstacleAhead >= 2)) {
+                stuckTicks++;
+            } else {
+                stuckTicks = Math.max(0, stuckTicks - 2);
+            }
+        }
+
+        // Trigger stuck recovery or skip unreachable waypoint after repeated stalls
+        if (stuckTicks >= STUCK_TRIGGER_TICKS && recoveryTicksLeft <= 0 && level != null) {
+            recoveryAttempts++;
+            stuckTicks = 0;
+
+            if (recoveryAttempts >= MAX_RECOVERY_ATTEMPTS) {
+                recoveryAttempts = 0;
+                if (cityRoute && world != null && goal != null) {
+                    Route.skip(world, goal, System.currentTimeMillis() + 60_000L);
+                    Route.update(client, world);
+                    if (player != null) {
+                        player.sendMessage(Text.literal("§e[Warden] §fОбход тупика — пересчёт маршрута"), true);
+                    }
+                    releaseMoveKeys(client);
+                    return;
+                } else {
+                    baseGoalSkipped = true;
+                    releaseMoveKeys(client);
+                    return;
+                }
+            }
+
+            // Pick the freer side (left vs right) using raycast + AABB clearance
+            double leftClear = measureSideClearance(level, player, moveDir, -1);
+            double rightClear = measureSideClearance(level, player, moveDir, 1);
+            recoveryStrafeDir = leftClear >= rightClear ? -1 : 1;
+
+            if (obstacleAhead == 1 && recoveryAttempts == 1) {
+                // 1-block obstacle -> jump cleanly over it
+                client.options.jumpKey.setPressed(true);
+                jumpCooldown = 8;
+                recoveryTicksLeft = 8;
+                recoveryBackTicks = 0;
+                recoveryYawBias = 0.0f;
+            } else if (recoveryAttempts == 1) {
+                // Wall >= 2 blocks -> strafe toward open side + angle correction
+                recoveryTicksLeft = 12;
+                recoveryBackTicks = 0;
+                recoveryYawBias = recoveryStrafeDir * (28.0f + rng.nextFloat() * 14.0f);
+            } else {
+                // Repeated stall -> brief step back + wider angle around the corner
+                recoveryTicksLeft = 18;
+                recoveryBackTicks = 6;
+                recoveryYawBias = recoveryStrafeDir * (48.0f + rng.nextFloat() * 18.0f);
+            }
+        }
+
+        // Execute active stuck-recovery maneuver
+        if (recoveryTicksLeft > 0) {
+            recoveryTicksLeft--;
+            Vec3d steerTarget = targetVec;
+            float baseYaw = (float) Math.toDegrees(Math.atan2(-(targetVec.x - curX), targetVec.z - curZ));
+            float steerYaw = baseYaw + recoveryYawBias;
+            Vec3d steerDir = horizontalLookVec(steerYaw);
+            steerTarget = player.getEyePos().add(steerDir.multiply(4.0));
+            lookHuman(client, player, steerTarget, false);
+
+            if (recoveryBackTicks > 0) {
+                recoveryBackTicks--;
+                client.options.forwardKey.setPressed(false);
+                client.options.backKey.setPressed(true);
+                client.options.sprintKey.setPressed(false);
+            } else {
+                client.options.backKey.setPressed(false);
+                client.options.forwardKey.setPressed(true);
+                client.options.sprintKey.setPressed(false);
+            }
+            client.options.leftKey.setPressed(recoveryStrafeDir < 0);
+            client.options.rightKey.setPressed(recoveryStrafeDir > 0);
+            if (obstacleAhead == 1 && player.isOnGround() && jumpCooldown <= 0) {
+                client.options.jumpKey.setPressed(true);
+                jumpCooldown = 10;
+            } else if (obstacleAhead == 0) {
+                client.options.jumpKey.setPressed(false);
+            }
+            if (recoveryTicksLeft == 0) {
+                client.options.backKey.setPressed(false);
+                recoveryYawBias = 0.0f;
+            }
+            return;
+        }
+        client.options.backKey.setPressed(false);
+
+        // Brief human hesitation / micro-pause (only when not blocked by an obstacle)
         if (pauseTicks > 0) {
             pauseTicks--;
             client.options.forwardKey.setPressed(false);
             client.options.sprintKey.setPressed(false);
             return;
         }
-        if (wantSprint && rng.nextDouble() < s.pauseChance * 0.18) {
-            pauseTicks = 2 + rng.nextInt(5);
+        if (wantSprint && obstacleAhead == 0 && rng.nextDouble() < s.pauseChance * 0.16) {
+            pauseTicks = Math.min(5, Math.max(1, HumanStyle.samplePauseTicks() / 2));
             return;
         }
 
@@ -173,8 +384,9 @@ final class HumanWalker {
         } else {
             boolean straight = lookHuman(client, player, targetVec, wantSprint);
             client.options.forwardKey.setPressed(true);
-            client.options.sprintKey.setPressed(wantSprint && straight && player.getHungerManager().getFoodLevel() > 6);
-            if (wantSprint && straight && rng.nextDouble() < s.wTapChance * 0.18) {
+            client.options.sprintKey.setPressed(wantSprint && straight && obstacleAhead < 2
+                    && player.getHungerManager().getFoodLevel() > 6);
+            if (wantSprint && straight && rng.nextDouble() < s.wTapChance * 0.16) {
                 wTapTicks = 2 + rng.nextInt(3);
             }
         }
@@ -187,25 +399,31 @@ final class HumanWalker {
         } else {
             client.options.leftKey.setPressed(false);
             client.options.rightKey.setPressed(false);
-            if (rng.nextDouble() < s.strafeWeaveRate * 0.09) {
+            if (obstacleAhead == 0 && rng.nextDouble() < s.strafeWeaveRate * 0.08) {
                 strafeDir = rng.nextBoolean() ? -1 : 1;
-                strafeTicks = 2 + rng.nextInt(6);
+                strafeTicks = 2 + rng.nextInt(5);
             }
         }
 
-        boolean safeToSprintJump = wantSprint && player.isOnGround() && jumpCooldown <= 0
-                && rng.nextDouble() < Math.max(0.03, Math.min(0.24, s.sprintJumpChance));
-        if (needJump || safeToSprintJump) {
+        boolean autoStepJump = obstacleAhead == 1 && player.isOnGround() && jumpCooldown <= 0;
+        boolean safeToSprintJump = wantSprint && obstacleAhead == 0 && player.isOnGround() && jumpCooldown <= 0
+                && rng.nextDouble() < Math.max(0.03, Math.min(0.22, s.sprintJumpChance));
+        if (needJump || autoStepJump || safeToSprintJump) {
             client.options.jumpKey.setPressed(true);
-            jumpCooldown = (int) Math.max(10, Math.min(40, s.avgJumpInterval * (0.65 + rng.nextDouble() * 0.75)));
+            jumpCooldown = autoStepJump
+                    ? 8
+                    : (int) Math.max(10, Math.min(40, s.avgJumpInterval * (0.65 + rng.nextDouble() * 0.7)));
         } else {
             client.options.jumpKey.setPressed(false);
         }
     }
 
     /**
-     * Saccadic (burst + rest) camera controller with GCD quantization and real micro-drift replay.
-     * Looks like a real hand moving a mouse in discrete flicks, NOT a smooth tracking bot.
+     * Profile-driven camera controller:
+     *  - Samples actual yaw/pitch speeds from recorded player distribution
+     *  - Replays real pause run lengths & micro-correction snippets
+     *  - Clamps every tick strictly to player's p90-p95 angular velocity (no snaps, no jelly smoothing)
+     *  - Quantizes to Minecraft's mouse sensitivity GCD
      */
     private static boolean lookHuman(MinecraftClient client, ClientPlayerEntity player, Vec3d targetVec, boolean movingFast) {
         HumanStyle.Profile s = HumanStyle.get();
@@ -217,68 +435,82 @@ final class HumanWalker {
         double dy = targetVec.y - eye.y;
         double horiz = Math.hypot(dx, dz);
 
-        // Occasional quick natural side-glance while running straight in city
+        // Occasional brief natural side-glance while running straight
         if (glanceTicksLeft > 0) {
             glanceTicksLeft--;
             if (glanceTicksLeft == 0) glanceOffsetYaw = 0.0f;
-        } else if (movingFast && restTicksLeft > 0 && rng.nextDouble() < 0.008) {
-            glanceOffsetYaw = (rng.nextBoolean() ? 1 : -1) * (12.0f + rng.nextFloat() * 16.0f);
-            glanceTicksLeft = 6 + rng.nextInt(10);
+        } else if (movingFast && restTicksLeft > 0 && rng.nextDouble() < 0.006) {
+            glanceOffsetYaw = (rng.nextBoolean() ? 1 : -1) * (10.0f + rng.nextFloat() * 14.0f);
+            glanceTicksLeft = 6 + rng.nextInt(9);
         }
 
         float targetYaw = (float) Math.toDegrees(Math.atan2(-dx, dz)) + glanceOffsetYaw;
         float desiredPitch = movingFast
-                ? (float) MathHelper.clamp(s.cruisePitch + (rng.nextDouble() - 0.5) * s.cruisePitchSpread * 0.7, -20.0, 28.0)
+                ? (float) MathHelper.clamp(s.cruisePitch + (rng.nextDouble() - 0.5) * s.cruisePitchSpread * 0.65, -20.0, 28.0)
                 : (float) MathHelper.clamp(-Math.toDegrees(Math.atan2(dy, Math.max(0.2, horiz))), -45.0, 45.0);
 
         float yawDiff = MathHelper.wrapDegrees(targetYaw - player.getYaw());
         float pitchDiff = desiredPitch - player.getPitch();
 
+        float maxYaw = HumanStyle.yawMaxPerTick();
+        float maxPitch = HumanStyle.pitchMaxPerTick();
+
         float dYaw = 0.0f;
         float dPitch = 0.0f;
 
-        if (flickTicksLeft > 0) {
-            // Execute active discrete hand flick (non-uniform deceleration per tick)
-            float jitterScale = 0.78f + rng.nextFloat() * 0.44f;
-            dYaw = flickStepYaw * jitterScale;
-            dPitch = flickStepPitch * jitterScale;
-            flickStepYaw *= 0.80f;
-            flickStepPitch *= 0.78f;
-            flickTicksLeft--;
-            if (flickTicksLeft == 0) {
-                // Rest hand briefly after a flick instead of gliding forever
-                restTicksLeft = Math.max(2, (int) Math.round(s.holdTicksMean * (0.45 + rng.nextDouble() * 0.9)));
+        if (burstTicksLeft > 0) {
+            // Pull step speed directly from recorded distribution instead of a fixed lerp constant
+            float sampledYaw = HumanStyle.sampleYawSpeed(Math.abs(yawDiff));
+            float sampledPitch = HumanStyle.samplePitchSpeed(Math.abs(pitchDiff));
+
+            dYaw = Math.copySign(Math.min(Math.abs(yawDiff), sampledYaw), yawDiff);
+            dPitch = Math.copySign(Math.min(Math.abs(pitchDiff), sampledPitch), pitchDiff);
+
+            // Tiny recorded micro-correction on small residual errors
+            if (Math.abs(yawDiff) < 8.0f && rng.nextDouble() < 0.25) {
+                float[] corr = HumanStyle.sampleMicroCorrection();
+                if (corr != null) {
+                    dYaw += corr[0] * 0.45f;
+                    dPitch += corr[1] * 0.45f;
+                }
+            }
+
+            burstTicksLeft--;
+            if (burstTicksLeft == 0 || Math.abs(yawDiff) <= Math.max(1.5f, s.deadzoneYawDeg * 0.35)) {
+                burstTicksLeft = 0;
+                restTicksLeft = HumanStyle.samplePauseTicks();
             }
         } else {
-            double deadzone = Math.max(4.0, Math.min(11.0, s.deadzoneYawDeg + (rng.nextDouble() - 0.5) * 3.0));
-            boolean urgentTurn = Math.abs(yawDiff) > 22.0f;
+            double deadzone = MathHelper.clamp(s.deadzoneYawDeg, 2.5, 9.0);
+            boolean urgentTurn = Math.abs(yawDiff) > 20.0f;
             if (restTicksLeft > 0 && !urgentTurn) {
                 restTicksLeft--;
-                // Mostly still; occasionally replay a real captured tiny drift snippet
-                if (rng.nextDouble() < 0.25) {
-                    float[] drift = HumanStyle.sampleStraightDrift();
-                    if (drift != null) {
-                        dYaw = drift[0] * 0.8f;
-                        dPitch = drift[1] * 0.8f;
+                // Replay real recorded straight-line drift or micro-correction during hold intervals
+                if (rng.nextDouble() < 0.30) {
+                    float[] snippet = rng.nextDouble() < 0.35
+                            ? HumanStyle.sampleMicroCorrection()
+                            : HumanStyle.sampleStraightDrift();
+                    if (snippet != null) {
+                        dYaw = snippet[0] * 0.75f;
+                        dPitch = snippet[1] * 0.75f;
                     }
                 }
-            } else if (Math.abs(yawDiff) > deadzone || Math.abs(pitchDiff) > 9.0f) {
-                // Start a fresh discrete flick burst (2-4 ticks)
-                int burstTicks = Math.abs(yawDiff) > 35.0f ? 3 + rng.nextInt(2) : 2 + rng.nextInt(2);
-                float overshoot = 0.0f;
-                if (Math.abs(yawDiff) > 24.0f && rng.nextDouble() < s.overshootRate) {
-                    overshoot = Math.copySign((float) (s.overshootDeg * (0.6 + rng.nextDouble() * 0.9)), yawDiff);
-                }
-                float totalYaw = yawDiff + overshoot;
-                float peak = (float) Math.max(6.0, Math.min(34.0,
-                        s.turnSpeedMean + (rng.nextDouble() - 0.4) * s.turnSpeedSpread * 1.6));
-                flickStepYaw = MathHelper.clamp(totalYaw / burstTicks * 1.15f, -peak, peak);
-                flickStepPitch = MathHelper.clamp(pitchDiff / burstTicks * 0.9f, -9.0f, 9.0f);
-                flickTicksLeft = burstTicks;
+            } else if (Math.abs(yawDiff) > deadzone || Math.abs(pitchDiff) > 7.5f) {
+                // Start a short adjustment burst scaled naturally to angle error & sampled turn speed
+                float estSpeed = Math.max(2.5f, HumanStyle.sampleYawSpeed(Math.abs(yawDiff)));
+                burstTicksLeft = MathHelper.clamp((int) Math.ceil(Math.abs(yawDiff) / estSpeed) + 1, 2, 7);
+                float sampledYaw = HumanStyle.sampleYawSpeed(Math.abs(yawDiff));
+                float sampledPitch = HumanStyle.samplePitchSpeed(Math.abs(pitchDiff));
+                dYaw = Math.copySign(Math.min(Math.abs(yawDiff), sampledYaw), yawDiff);
+                dPitch = Math.copySign(Math.min(Math.abs(pitchDiff), sampledPitch), pitchDiff);
             }
         }
 
-        // Quantize to player's real Minecraft mouse sensitivity GCD!
+        // Strict p90-p95 clamp per tick — eliminates both violent snaps and sluggish gliding
+        dYaw = MathHelper.clamp(dYaw, -maxYaw, maxYaw);
+        dPitch = MathHelper.clamp(dPitch, -maxPitch, maxPitch);
+
+        // Quantize to player's real Minecraft mouse sensitivity GCD
         float gcd = mouseGcd(client);
         if (gcd > 0.0001f) {
             dYaw = Math.round(dYaw / gcd) * gcd;
@@ -293,29 +525,114 @@ final class HumanWalker {
         return Math.abs(yawDiff) < 38.0f;
     }
 
+    /**
+     * Checks obstacle ahead along moveDir using both raycast and block AABB collisions
+     * at foot level and head/chest level.
+     * @return 0 = clear, 1 = 1-block step (jumpable), 2 = wall >= 2 blocks (must steer/strafe)
+     */
+    private static int classifyObstacle(World world, ClientPlayerEntity player, Vec3d moveDir) {
+        double reach = 1.05;
+        Vec3d footStart = new Vec3d(player.getX(), player.getY() + 0.35, player.getZ());
+        Vec3d headStart = new Vec3d(player.getX(), player.getY() + 1.35, player.getZ());
+        Vec3d topStart = new Vec3d(player.getX(), player.getY() + 2.05, player.getZ());
+
+        boolean footHit = isBlockedAhead(world, player, footStart, moveDir, reach, player.getY() + 0.05, player.getY() + 0.95);
+        if (!footHit) {
+            // Still check chest/head overhang collision
+            boolean headHit = isBlockedAhead(world, player, headStart, moveDir, reach, player.getY() + 1.05, player.getY() + 1.78);
+            return headHit ? 2 : 0;
+        }
+
+        boolean chestHit = isBlockedAhead(world, player, headStart, moveDir, reach, player.getY() + 1.05, player.getY() + 1.85);
+        boolean jumpHeadroomHit = isBlockedAhead(world, player, topStart, moveDir, reach, player.getY() + 1.85, player.getY() + 2.55);
+        return (!chestHit && !jumpHeadroomHit) ? 1 : 2;
+    }
+
+    private static boolean isBlockedAhead(World world, ClientPlayerEntity player, Vec3d start, Vec3d dir,
+                                          double dist, double minY, double maxY) {
+        Vec3d end = start.add(dir.multiply(dist));
+        BlockHitResult hit = world.raycast(new RaycastContext(
+                start, end, RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, player));
+        if (hit.getType() == HitResult.Type.BLOCK) {
+            return true;
+        }
+        // Check AABB overlap directly at probe point so thin blocks / corners / fences are caught reliably
+        Vec3d probe = start.add(dir.multiply(0.72));
+        Box body = new Box(probe.x - 0.28, minY, probe.z - 0.28, probe.x + 0.28, maxY, probe.z + 0.28);
+        BlockPos.Mutable bp = new BlockPos.Mutable();
+        for (int by = MathHelper.floor(body.minY); by <= MathHelper.floor(body.maxY); by++) {
+            for (int bx = MathHelper.floor(body.minX); bx <= MathHelper.floor(body.maxX); bx++) {
+                for (int bz = MathHelper.floor(body.minZ); bz <= MathHelper.floor(body.maxZ); bz++) {
+                    BlockState state = world.getBlockState(bp.set(bx, by, bz));
+                    if (state.isAir()) continue;
+                    for (Box part : state.getCollisionShape(world, bp).getBoundingBoxes()) {
+                        if (part.offset(bx, by, bz).intersects(body)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Estimates open distance on left (-1) or right (+1) side to pick the best escape direction. */
+    private static double measureSideClearance(World world, ClientPlayerEntity player, Vec3d moveDir, int side) {
+        // Rotate moveDir by +/- 65 degrees to check corner escape clearance
+        double angle = side * Math.toRadians(65.0);
+        double cos = Math.cos(angle);
+        double sin = Math.sin(angle);
+        Vec3d testDir = new Vec3d(moveDir.x * cos - moveDir.z * sin, 0.0, moveDir.x * sin + moveDir.z * cos);
+        Vec3d start = new Vec3d(player.getX(), player.getY() + 1.0, player.getZ());
+        Vec3d end = start.add(testDir.multiply(3.5));
+        BlockHitResult hit = world.raycast(new RaycastContext(
+                start, end, RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, player));
+        if (hit.getType() == HitResult.Type.MISS) {
+            return 3.5;
+        }
+        return start.distanceTo(hit.getPos());
+    }
+
+    private static Vec3d horizontalLookVec(float yawDeg) {
+        double rad = Math.toRadians(yawDeg);
+        return new Vec3d(-Math.sin(rad), 0.0, Math.cos(rad));
+    }
+
     private static float mouseGcd(MinecraftClient client) {
         double sens = client.options.getMouseSensitivity().getValue();
         double f = sens * 0.6 + 0.2;
         return (float) (f * f * f * 1.2);
     }
 
+    private static void resetStuckState() {
+        stuckTicks = 0;
+        recoveryTicksLeft = 0;
+        recoveryBackTicks = 0;
+        recoveryYawBias = 0.0f;
+        hasLastPos = false;
+    }
+
     static void stop(MinecraftClient client) {
         if (driving) {
             releaseAll(client);
             driving = false;
-            flickTicksLeft = 0;
+            burstTicksLeft = 0;
             restTicksLeft = 0;
             strafeTicks = 0;
             pauseTicks = 0;
             wTapTicks = 0;
             glanceOffsetYaw = 0.0f;
             glanceTicksLeft = 0;
+            resetStuckState();
+            trackedGoal = null;
+            recoveryAttempts = 0;
         }
     }
 
     private static void releaseMoveKeys(MinecraftClient client) {
         if (client == null || client.options == null) return;
         client.options.forwardKey.setPressed(false);
+        client.options.backKey.setPressed(false);
         client.options.sprintKey.setPressed(false);
         client.options.leftKey.setPressed(false);
         client.options.rightKey.setPressed(false);

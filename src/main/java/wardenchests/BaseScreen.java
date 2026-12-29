@@ -4,16 +4,17 @@ import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
-import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.gui.widget.TextFieldWidget;
 import net.minecraft.item.ItemStack;
 import net.minecraft.text.Text;
+import net.minecraft.util.Identifier;
 
-/** Merged Base & Automation settings (from warden-chests BaseScreen + warden-auto triggers/chests). */
+/** Ancient City / sculk Base & Automation settings screen. */
 public final class BaseScreen extends Screen {
-    private static final int PANEL_W = 340;
-    private static final int PANEL_H = 264;
+    private static final int PANEL_W = 348;
+    private static final int PANEL_H = 268;
     private final Screen parent;
+    private final long openedAt = System.currentTimeMillis();
 
     public BaseScreen(Screen parent) {
         super(Text.literal("База и Авто-действия"));
@@ -28,44 +29,45 @@ public final class BaseScreen extends Screen {
         int py = Math.max(4, (height - PANEL_H) / 2);
         int halfW = (PANEL_W - 26) / 2;
 
-        toggle(px + 10, py + 28, halfW, "Авто-возрождение", () -> c.autoRespawn, () -> c.autoRespawn = !c.autoRespawn);
-        toggle(px + 16 + halfW, py + 28, halfW, "Авто-ТП (инв.)", () -> c.autoHomeOnFull, () -> c.autoHomeOnFull = !c.autoHomeOnFull);
+        toggle(px + 10, py + 30, halfW, "Авто-возрождение", () -> c.autoRespawn, () -> c.autoRespawn = !c.autoRespawn);
+        toggle(px + 16 + halfW, py + 30, halfW, "Авто-ТП (инв.)", () -> c.autoHomeOnFull, () -> c.autoHomeOnFull = !c.autoHomeOnFull);
 
-        toggle(px + 10, py + 50, halfW, "Авто-ТП (невид.)", () -> c.autoHomeOnInvisLow, () -> c.autoHomeOnInvisLow = !c.autoHomeOnInvisLow);
-        toggle(px + 16 + halfW, py + 50, halfW, "Авто-логистика", () -> c.autoBaseLogistics, () -> c.autoBaseLogistics = !c.autoBaseLogistics);
+        toggle(px + 10, py + 52, halfW, "Авто-ТП (невид.)", () -> c.autoHomeOnInvisLow, () -> c.autoHomeOnInvisLow = !c.autoHomeOnInvisLow);
+        toggle(px + 16 + halfW, py + 52, halfW, "Авто-логистика", () -> c.autoBaseLogistics, () -> c.autoBaseLogistics = !c.autoBaseLogistics);
 
-        toggle(px + 10, py + 72, halfW, "Авто-еда", () -> c.autoEat, () -> c.autoEat = !c.autoEat);
-        toggle(px + 16 + halfW, py + 72, halfW, "Авто-зелье", () -> c.autoPotion, () -> c.autoPotion = !c.autoPotion);
+        toggle(px + 10, py + 74, halfW, "Авто-еда", () -> c.autoEat, () -> c.autoEat = !c.autoEat);
+        toggle(px + 16 + halfW, py + 74, halfW, "Авто-зелье", () -> c.autoPotion, () -> c.autoPotion = !c.autoPotion);
 
-        toggle(px + 10, py + 94, halfW, "Возврат на варден", () -> c.autoReturnToWarden, () -> c.autoReturnToWarden = !c.autoReturnToWarden);
-        toggle(px + 16 + halfW, py + 94, halfW, "Сигналы «на базу»", () -> c.baseSignals, () -> c.baseSignals = !c.baseSignals);
+        toggle(px + 10, py + 96, halfW, "Возврат на варден", () -> c.autoReturnToWarden, () -> c.autoReturnToWarden = !c.autoReturnToWarden);
+        toggle(px + 16 + halfW, py + 96, halfW, "Сигналы «на базу»", () -> c.baseSignals, () -> c.baseSignals = !c.baseSignals);
 
-        number(px + 108, py + 120, 48, c.potionCount, v -> c.potionCount = Math.min(36, v));
-        number(px + 206, py + 120, 48, c.foodCount, v -> c.foodCount = Math.min(2304, v));
-        number(px + 292, py + 120, 38, c.freeSlots, v -> c.freeSlots = Math.min(27, v));
+        number(px + 110, py + 122, 48, c.potionCount, v -> c.potionCount = Math.min(36, v));
+        number(px + 210, py + 122, 48, c.foodCount, v -> c.foodCount = Math.min(2304, v));
+        number(px + 298, py + 122, 40, c.freeSlots, v -> c.freeSlots = Math.min(27, v));
 
-        button(px + 10, py + 144, halfW, "Зелье из руки", () -> fromHand(true));
-        button(px + 16 + halfW, py + 144, halfW, "Еда из руки", () -> fromHand(false));
+        button(px + 10, py + 146, halfW, "Зелье из руки", UiTheme.TEX_ICON_LOOT, UiTheme.ACCENT, () -> fromHand(true));
+        button(px + 16 + halfW, py + 146, halfW, "Еда из руки", UiTheme.TEX_ICON_LOOT, UiTheme.EMERALD, () -> fromHand(false));
 
-        button(px + 10, py + 168, halfW, "+ Сундук склада (взгляд)", () -> addTargetedChest(true));
-        button(px + 16 + halfW, py + 168, halfW, "+ Сундук припасов (взгляд)", () -> addTargetedChest(false));
+        button(px + 10, py + 170, halfW, "+ Сундук склада (взгляд)", UiTheme.TEX_ICON_CHESTS, UiTheme.EMERALD, () -> addTargetedChest(true));
+        button(px + 16 + halfW, py + 170, halfW, "+ Сундук припасов (взгляд)", UiTheme.TEX_ICON_CHESTS, UiTheme.ACCENT, () -> addTargetedChest(false));
 
         int actW = (PANEL_W - 28) / 3;
-        button(px + 10, py + 194, actW, "§aНа склад", () -> {
+        button(px + 10, py + 196, actW, "На склад", UiTheme.TEX_ICON_ROUTE, UiTheme.EMERALD, () -> {
             AutoActions.startStorageCycle(client, true);
             close();
         });
-        button(px + 14 + actW, py + 194, actW, "§bЗа припасами", () -> {
+        button(px + 14 + actW, py + 196, actW, "За припасами", UiTheme.TEX_ICON_ROUTE, UiTheme.ACCENT, () -> {
             AutoActions.startSupplyCycle(client, true);
             close();
         });
-        button(px + 18 + actW * 2, py + 194, actW, "§cСтоп авто", () -> {
+        button(px + 18 + actW * 2, py + 196, actW, "Стоп авто", UiTheme.TEX_ICON_LOCK, UiTheme.DANGER, () -> {
             AutoActions.cancel(client);
             HumanWalker.setEnabled(client, false);
         });
 
-        button(px + 10, py + 234, halfW, "Команды (K / N)…", () -> client.setScreen(new CommandScreen(this)));
-        button(px + 16 + halfW, py + 234, halfW, "Назад", this::close);
+        button(px + 10, py + 238, halfW, "Команды (K / N)…", UiTheme.TEX_ICON_SETTINGS, UiTheme.ACCENT,
+                () -> client.setScreen(new CommandScreen(this)));
+        button(px + 16 + halfW, py + 238, halfW, "Назад", null, UiTheme.EMERALD, this::close);
     }
 
     private void addTargetedChest(boolean storage) {
@@ -110,16 +112,19 @@ public final class BaseScreen extends Screen {
     }
 
     private void toggle(int x, int y, int w, String label, BooleanSupplier state, Runnable flip) {
-        addDrawableChild(ButtonWidget.builder(Text.literal(label + ": " + (state.getAsBoolean() ? "§aВКЛ" : "§cВЫКЛ")),
-                b -> {
+        final UiTheme.SculkButton[] ref = new UiTheme.SculkButton[1];
+        ref[0] = new UiTheme.SculkButton(x, y, w, 19,
+                Text.literal(label + ": " + (state.getAsBoolean() ? "ВКЛ" : "ВЫКЛ")),
+                null, UiTheme.ACCENT, () -> {
                     flip.run();
-                    b.setMessage(Text.literal(label + ": " + (state.getAsBoolean() ? "§aВКЛ" : "§cВЫКЛ")));
-                }).dimensions(x, y, w, 19).build());
+                    ref[0].setToggledOn(state.getAsBoolean());
+                    ref[0].setMessage(Text.literal(label + ": " + (state.getAsBoolean() ? "ВКЛ" : "ВЫКЛ")));
+                }).setToggledOn(state.getAsBoolean());
+        addDrawableChild(ref[0]);
     }
 
-    private void button(int x, int y, int w, String label, Runnable action) {
-        addDrawableChild(ButtonWidget.builder(Text.literal(label), b -> action.run())
-                .dimensions(x, y, w, 20).build());
+    private void button(int x, int y, int w, String label, Identifier icon, int accent, Runnable action) {
+        addDrawableChild(new UiTheme.SculkButton(x, y, w, 20, Text.literal(label), icon, accent, action));
     }
 
     private void number(int x, int y, int w, int value, IntConsumer set) {
@@ -140,24 +145,26 @@ public final class BaseScreen extends Screen {
         int px = (width - PANEL_W) / 2;
         int py = Math.max(4, (height - PANEL_H) / 2);
 
+        UiTheme.pushPanelAnim(context, px + PANEL_W / 2.0f, py + PANEL_H / 2.0f, UiTheme.openProgress(openedAt));
         UiTheme.panel(context, px, py, PANEL_W, PANEL_H);
-        UiTheme.headerBar(context, textRenderer, px, py, PANEL_W, 22,
+        UiTheme.headerBar(context, textRenderer, px, py, PANEL_W, 24,
                 "База и Авто-действия",
                 Travel.isInPvp() ? "PvP " + Travel.pvpSeconds() + "с" : "PvP: нет");
 
-        context.drawTextWithShadow(textRenderer, Text.literal("Зелий:"), px + 68, py + 124, UiTheme.MUTED);
-        context.drawTextWithShadow(textRenderer, Text.literal("Еды:"), px + 174, py + 124, UiTheme.MUTED);
-        context.drawTextWithShadow(textRenderer, Text.literal("Слотов:"), px + 258, py + 124, UiTheme.MUTED);
+        context.drawTextWithShadow(textRenderer, Text.literal("Зелий:"), px + 70, py + 126, UiTheme.MUTED);
+        context.drawTextWithShadow(textRenderer, Text.literal("Еды:"), px + 178, py + 126, UiTheme.MUTED);
+        context.drawTextWithShadow(textRenderer, Text.literal("Слотов:"), px + 262, py + 126, UiTheme.MUTED);
 
         ChestConfig c = ChestConfig.get();
-        UiTheme.card(context, px + 10, py + 216, PANEL_W - 20, 15, UiTheme.ACCENT);
+        UiTheme.card(context, px + 10, py + 219, PANEL_W - 20, 15, UiTheme.ACCENT);
         String info = "Склад: " + AutoActions.allStoragePositions(client).size()
                 + " · Припасы: " + AutoActions.allSupplyPositions(client).size()
                 + " · " + labelOf(c.foodKey) + " / " + labelOf(c.potionKey);
-        context.drawTextWithShadow(textRenderer, Text.literal(textRenderer.trimToWidth(info, PANEL_W - 34)),
-                px + 16, py + 220, UiTheme.TEXT);
+        context.drawTextWithShadow(context, Text.literal(textRenderer.trimToWidth(info, PANEL_W - 34)),
+                px + 16, py + 223, UiTheme.TEXT);
 
         super.render(context, mouseX, mouseY, delta);
+        UiTheme.popPanelAnim(context);
     }
 
     @Override

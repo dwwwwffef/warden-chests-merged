@@ -315,6 +315,10 @@ final class AutoActions {
             return true;
         }
         boolean arrived = HumanWalker.walkToBaseChest(client, target);
+        if (HumanWalker.consumeBaseGoalSkipped()) {
+            say(client, "Застрял — пропускаю сундук " + formatPos(target));
+            return true;
+        }
         if (!arrived) {
             waitTicks++;
             if (waitTicks > 400) {

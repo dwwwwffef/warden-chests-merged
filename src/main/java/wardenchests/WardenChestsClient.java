@@ -45,8 +45,7 @@ public final class WardenChestsClient implements ClientModInitializer {
             }
             while (walk.wasPressed()) {
                 boolean next = !ChestConfig.get().autoWalk;
-                HumanWalker.setEnabled(client, next);
-                if (client.player != null) {
+                if (HumanWalker.trySetEnabled(client, next) && client.player != null) {
                     client.player.sendMessage(
                             Text.literal("§b[Warden] §fАвтоходьба (имитация): " + (next ? "§aВКЛ" : "§cВЫКЛ")), true);
                 }

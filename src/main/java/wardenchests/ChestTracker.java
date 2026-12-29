@@ -800,14 +800,26 @@ public final class ChestTracker {
         TextRenderer font = client.textRenderer;
         int x = 6;
         int y = 6;
-        int walkFg = cfg.autoWalk ? UiTheme.EMERALD : UiTheme.MUTED;
+        boolean unlocked = HumanStyle.isWalkUnlocked();
+        int walkFg = !unlocked ? UiTheme.DANGER : cfg.autoWalk ? UiTheme.EMERALD : UiTheme.MUTED;
+        String walkText = !unlocked ? "Ходьба: БЛОК" : "Ходьба: " + (cfg.autoWalk ? "ВКЛ" : "ВЫКЛ");
+        x += UiTheme.badge(context, font, x, y, walkText, walkFg, UiTheme.PANEL_BG,
+                unlocked ? UiTheme.TEX_ICON_ROUTE : UiTheme.TEX_ICON_LOCK) + 4;
+        int trainPct = HumanStyle.qualityPercent();
+        String accStr = String.format(Locale.ROOT, "%.0f", HumanStyle.validationPercentExact());
         x += UiTheme.badge(context, font, x, y,
-                "Ходьба: " + (cfg.autoWalk ? "ВКЛ" : "ВЫКЛ"), walkFg, UiTheme.PANEL_BG) + 4;
-        int pct = HumanStyle.qualityPercent();
-        x += UiTheme.badge(context, font, x, y,
-                "Стиль: " + pct + "%", pct >= 50 ? UiTheme.EMERALD : UiTheme.ACCENT, UiTheme.PANEL_BG) + 4;
+                "Обуч. " + trainPct + "% · Точн. " + accStr + "%",
+                unlocked ? UiTheme.EMERALD : UiTheme.ACCENT, UiTheme.PANEL_BG, UiTheme.TEX_ICON_TRAINING) + 4;
         if (AutoActions.isBusy()) {
-            UiTheme.badge(context, font, x, y, AutoActions.statusText(), UiTheme.AMBER, UiTheme.PANEL_BG);
+            UiTheme.badge(context, font, x, y, AutoActions.statusText(), UiTheme.AMBER, UiTheme.PANEL_BG,
+                    UiTheme.TEX_ICON_SETTINGS);
+        }
+        String notice = HumanWalker.lockedNoticeText();
+        if (!notice.isEmpty()) {
+            int nx = (context.getScaledWindowWidth() - (font.getWidth(notice) + 23)) / 2;
+            int ny = context.getScaledWindowHeight() - 80;
+            UiTheme.badge(context, font, Math.max(4, nx), ny, notice, UiTheme.DANGER, 0xE8240A10,
+                    UiTheme.TEX_ICON_LOCK);
         }
     }
 }
