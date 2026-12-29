@@ -9,22 +9,29 @@ import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 
 /**
- * Human-like walking & camera imitation engine driven by HumanStyle.
- * Used in BOTH scenarios:
- *  1) Walking along optimal / favorite chest routes in the Warden city.
- *  2) Walking to base storage / supply chests during AutoActions logistics.
+ * Bursty, saccadic human walking & camera imitation engine.
+ * Replaces robotic smooth sinusoids with:
+ *  - Discrete quick flick bursts + mouse-rest hold intervals (deadzone)
+ *  - Real Minecraft mouse GCD quantization (matches player's mouse sensitivity)
+ *  - Replay of captured real micro-drifts from HumanStyle
+ *  - Imperfect W-tap / strafe corrections / uneven sprint-jump cadence / quick glances
  */
 final class HumanWalker {
     private static boolean driving;
-    private static int yieldTicks; // yields smoothly if player presses manual keys
+    private static int yieldTicks;
     private static int pauseTicks;
+    private static int wTapTicks;
     private static int strafeTicks;
     private static int strafeDir;
-    private static float overshootPending;
     private static int jumpCooldown;
-    private static double swayPhase;
-    private static float yawVel;
-    private static float pitchVel;
+
+    // Saccade / burst state for camera (no continuous robotic tracking!)
+    private static int flickTicksLeft;
+    private static float flickStepYaw;
+    private static float flickStepPitch;
+    private static int restTicksLeft;
+    private static float glanceOffsetYaw;
+    private static int glanceTicksLeft;
 
     private HumanWalker() {
     }
@@ -42,7 +49,6 @@ final class HumanWalker {
         }
     }
 
-    /** Called every tick for city route walking when AutoActions isn't taking over base walking. */
     static void tickCityRoute(MinecraftClient client) {
         ChestConfig cfg = ChestConfig.get();
         if (!cfg.autoWalk || !cfg.warden || !cfg.route || AutoActions.isWalkingBase()) {
@@ -75,44 +81,39 @@ final class HumanWalker {
         }
         double dist = player.getEyePos().distanceTo(next.centre());
         if (dist <= 3.0) {
-            // Arrived near chest: gently glance toward it without jittering
             releaseMoveKeys(client);
             driving = true;
-            lookSmooth(player, next.centre(), false);
+            lookHuman(client, player, next.centre(), false);
             return;
         }
-        walkAlongPath(client, path, goal, true);
+        walkAlongPath(client, path, true);
     }
 
-    /** Called by AutoActions when walking to a base storage or supply chest. Returns true when close enough. */
     static boolean walkToBaseChest(MinecraftClient client, BlockPos target) {
         ClientPlayerEntity player = client.player;
         if (player == null || !player.isAlive()) {
             return false;
         }
         if (!ChestConfig.get().autoWalk) {
-            // Respect the main menu toggle: do not auto-walk when toggle is OFF.
             stop(client);
             return false;
         }
         Vec3d center = Vec3d.ofCenter(target);
-        double distSq = player.squaredDistanceTo(center);
-        if (distSq <= 9.0) {
+        if (player.squaredDistanceTo(center) <= 9.0) {
             stop(client);
-            lookSmooth(player, center, false);
+            lookHuman(client, player, center, false);
             return true;
         }
         List<BlockPos> path = PathFinder.path(target);
         if (!path.isEmpty()) {
-            walkAlongPath(client, path, target, false);
+            walkAlongPath(client, path, false);
         } else {
-            // Soft direct fallback while A* computes
             driveTowards(client, center, false, false);
         }
         return false;
     }
 
-    private static void walkAlongPath(MinecraftClient client, List<BlockPos> path, BlockPos finalGoal, boolean allowSprint) {
+    private static void walkAlongPath(MinecraftClient client, List<BlockPos> path, boolean allowSprint) {
         ClientPlayerEntity player = client.player;
         int nearest = 0;
         double bestSq = Double.MAX_VALUE;
@@ -124,8 +125,8 @@ final class HumanWalker {
                 nearest = i;
             }
         }
-        // Look ahead 2-3 blocks like a real human instead of staring at feet
-        int lookIdx = Math.min(path.size() - 1, nearest + (allowSprint ? 3 : 2));
+        int lookAhead = allowSprint ? 3 + (Math.abs(me.getX() + me.getZ()) % 2) : 2;
+        int lookIdx = Math.min(path.size() - 1, nearest + lookAhead);
         BlockPos lookPos = path.get(lookIdx);
         Vec3d targetVec = new Vec3d(lookPos.getX() + 0.5, lookPos.getY() + 0.15, lookPos.getZ() + 0.5);
 
@@ -139,7 +140,6 @@ final class HumanWalker {
         HumanStyle.Profile s = HumanStyle.get();
         ThreadLocalRandom rng = ThreadLocalRandom.current();
 
-        // Yield gracefully if user actively overrides with manual strafe/back keys
         if (yieldTicks > 0) {
             yieldTicks--;
             driving = false;
@@ -153,23 +153,33 @@ final class HumanWalker {
         driving = true;
         if (jumpCooldown > 0) jumpCooldown--;
 
-        // Occasional natural micro-hesitation pause learned from player
+        // Brief human hesitation / micro-pause
         if (pauseTicks > 0) {
             pauseTicks--;
             client.options.forwardKey.setPressed(false);
             client.options.sprintKey.setPressed(false);
             return;
         }
-        if (wantSprint && rng.nextDouble() < s.pauseChance * 0.15) {
-            pauseTicks = 2 + rng.nextInt(4);
+        if (wantSprint && rng.nextDouble() < s.pauseChance * 0.18) {
+            pauseTicks = 2 + rng.nextInt(5);
             return;
         }
 
-        boolean straight = lookSmooth(player, targetVec, wantSprint);
-        client.options.forwardKey.setPressed(true);
-        client.options.sprintKey.setPressed(wantSprint && straight && player.getHungerManager().getFoodLevel() > 6);
+        // Occasional W-tap / brief sprint release (very human!)
+        if (wTapTicks > 0) {
+            wTapTicks--;
+            client.options.sprintKey.setPressed(false);
+            client.options.forwardKey.setPressed(true);
+        } else {
+            boolean straight = lookHuman(client, player, targetVec, wantSprint);
+            client.options.forwardKey.setPressed(true);
+            client.options.sprintKey.setPressed(wantSprint && straight && player.getHungerManager().getFoodLevel() > 6);
+            if (wantSprint && straight && rng.nextDouble() < s.wTapChance * 0.18) {
+                wTapTicks = 2 + rng.nextInt(3);
+            }
+        }
 
-        // Learned A/D micro-strafe weave instead of robotic straight line
+        // Imperfect A/D weave / correction instead of hugging centerline
         if (strafeTicks > 0) {
             strafeTicks--;
             client.options.leftKey.setPressed(strafeDir < 0);
@@ -177,25 +187,27 @@ final class HumanWalker {
         } else {
             client.options.leftKey.setPressed(false);
             client.options.rightKey.setPressed(false);
-            if (straight && rng.nextDouble() < s.strafeWeaveRate * 0.08) {
+            if (rng.nextDouble() < s.strafeWeaveRate * 0.09) {
                 strafeDir = rng.nextBoolean() ? -1 : 1;
-                strafeTicks = 2 + rng.nextInt(4);
+                strafeTicks = 2 + rng.nextInt(6);
             }
         }
 
-        // Jump logic: step-up, learned trails jump, or natural sprint-jump cadence
-        boolean safeToSprintJump = wantSprint && straight && player.isOnGround() && jumpCooldown <= 0
-                && rng.nextDouble() < Math.max(0.03, Math.min(0.22, s.sprintJumpChance));
+        boolean safeToSprintJump = wantSprint && player.isOnGround() && jumpCooldown <= 0
+                && rng.nextDouble() < Math.max(0.03, Math.min(0.24, s.sprintJumpChance));
         if (needJump || safeToSprintJump) {
             client.options.jumpKey.setPressed(true);
-            jumpCooldown = (int) Math.max(10, Math.min(35, s.avgJumpInterval * (0.75 + rng.nextDouble() * 0.5)));
+            jumpCooldown = (int) Math.max(10, Math.min(40, s.avgJumpInterval * (0.65 + rng.nextDouble() * 0.75)));
         } else {
             client.options.jumpKey.setPressed(false);
         }
     }
 
-    /** Spring-damped human camera turn with subtle micro-sway and occasional slight overshoot. */
-    private static boolean lookSmooth(ClientPlayerEntity player, Vec3d targetVec, boolean movingFast) {
+    /**
+     * Saccadic (burst + rest) camera controller with GCD quantization and real micro-drift replay.
+     * Looks like a real hand moving a mouse in discrete flicks, NOT a smooth tracking bot.
+     */
+    private static boolean lookHuman(MinecraftClient client, ClientPlayerEntity player, Vec3d targetVec, boolean movingFast) {
         HumanStyle.Profile s = HumanStyle.get();
         ThreadLocalRandom rng = ThreadLocalRandom.current();
 
@@ -205,51 +217,99 @@ final class HumanWalker {
         double dy = targetVec.y - eye.y;
         double horiz = Math.hypot(dx, dz);
 
-        float targetYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+        // Occasional quick natural side-glance while running straight in city
+        if (glanceTicksLeft > 0) {
+            glanceTicksLeft--;
+            if (glanceTicksLeft == 0) glanceOffsetYaw = 0.0f;
+        } else if (movingFast && restTicksLeft > 0 && rng.nextDouble() < 0.008) {
+            glanceOffsetYaw = (rng.nextBoolean() ? 1 : -1) * (12.0f + rng.nextFloat() * 16.0f);
+            glanceTicksLeft = 6 + rng.nextInt(10);
+        }
+
+        float targetYaw = (float) Math.toDegrees(Math.atan2(-dx, dz)) + glanceOffsetYaw;
         float desiredPitch = movingFast
-                ? (float) MathHelper.clamp(s.cruisePitch + (rng.nextDouble() - 0.5) * s.cruisePitchSpread * 0.35, -18.0, 22.0)
+                ? (float) MathHelper.clamp(s.cruisePitch + (rng.nextDouble() - 0.5) * s.cruisePitchSpread * 0.7, -20.0, 28.0)
                 : (float) MathHelper.clamp(-Math.toDegrees(Math.atan2(dy, Math.max(0.2, horiz))), -45.0, 45.0);
 
         float yawDiff = MathHelper.wrapDegrees(targetYaw - player.getYaw());
         float pitchDiff = desiredPitch - player.getPitch();
 
-        // Trigger occasional human overshoot on larger turns
-        if (Math.abs(yawDiff) > 28.0f && overshootPending == 0.0f && rng.nextDouble() < s.overshootRate * 0.35) {
-            overshootPending = Math.copySign((float) (s.overshootDeg * (0.6 + rng.nextDouble() * 0.8)), yawDiff);
+        float dYaw = 0.0f;
+        float dPitch = 0.0f;
+
+        if (flickTicksLeft > 0) {
+            // Execute active discrete hand flick (non-uniform deceleration per tick)
+            float jitterScale = 0.78f + rng.nextFloat() * 0.44f;
+            dYaw = flickStepYaw * jitterScale;
+            dPitch = flickStepPitch * jitterScale;
+            flickStepYaw *= 0.80f;
+            flickStepPitch *= 0.78f;
+            flickTicksLeft--;
+            if (flickTicksLeft == 0) {
+                // Rest hand briefly after a flick instead of gliding forever
+                restTicksLeft = Math.max(2, (int) Math.round(s.holdTicksMean * (0.45 + rng.nextDouble() * 0.9)));
+            }
+        } else {
+            double deadzone = Math.max(4.0, Math.min(11.0, s.deadzoneYawDeg + (rng.nextDouble() - 0.5) * 3.0));
+            boolean urgentTurn = Math.abs(yawDiff) > 22.0f;
+            if (restTicksLeft > 0 && !urgentTurn) {
+                restTicksLeft--;
+                // Mostly still; occasionally replay a real captured tiny drift snippet
+                if (rng.nextDouble() < 0.25) {
+                    float[] drift = HumanStyle.sampleStraightDrift();
+                    if (drift != null) {
+                        dYaw = drift[0] * 0.8f;
+                        dPitch = drift[1] * 0.8f;
+                    }
+                }
+            } else if (Math.abs(yawDiff) > deadzone || Math.abs(pitchDiff) > 9.0f) {
+                // Start a fresh discrete flick burst (2-4 ticks)
+                int burstTicks = Math.abs(yawDiff) > 35.0f ? 3 + rng.nextInt(2) : 2 + rng.nextInt(2);
+                float overshoot = 0.0f;
+                if (Math.abs(yawDiff) > 24.0f && rng.nextDouble() < s.overshootRate) {
+                    overshoot = Math.copySign((float) (s.overshootDeg * (0.6 + rng.nextDouble() * 0.9)), yawDiff);
+                }
+                float totalYaw = yawDiff + overshoot;
+                float peak = (float) Math.max(6.0, Math.min(34.0,
+                        s.turnSpeedMean + (rng.nextDouble() - 0.4) * s.turnSpeedSpread * 1.6));
+                flickStepYaw = MathHelper.clamp(totalYaw / burstTicks * 1.15f, -peak, peak);
+                flickStepPitch = MathHelper.clamp(pitchDiff / burstTicks * 0.9f, -9.0f, 9.0f);
+                flickTicksLeft = burstTicks;
+            }
         }
-        float effectiveYawDiff = yawDiff + overshootPending;
-        overshootPending *= 0.72f;
-        if (Math.abs(overshootPending) < 0.25f) overshootPending = 0.0f;
 
-        // Learned turn speed with mild random variance
-        float maxYawStep = (float) Math.max(4.5, Math.min(28.0,
-                s.turnSpeedMean + (rng.nextDouble() - 0.5) * s.turnSpeedSpread * 1.4));
-        float desiredYawVel = MathHelper.clamp(effectiveYawDiff * 0.38f, -maxYawStep, maxYawStep);
-        yawVel = yawVel * 0.45f + desiredYawVel * 0.55f;
+        // Quantize to player's real Minecraft mouse sensitivity GCD!
+        float gcd = mouseGcd(client);
+        if (gcd > 0.0001f) {
+            dYaw = Math.round(dYaw / gcd) * gcd;
+            dPitch = Math.round(dPitch / gcd) * gcd;
+        }
 
-        float desiredPitchVel = MathHelper.clamp(pitchDiff * 0.26f, -6.5f, 6.5f);
-        pitchVel = pitchVel * 0.55f + desiredPitchVel * 0.45f;
+        if (dYaw != 0.0f || dPitch != 0.0f) {
+            player.setYaw(player.getYaw() + dYaw);
+            player.setPitch(MathHelper.clamp(player.getPitch() + dPitch, -89.0f, 89.0f));
+        }
 
-        // Subtle organic breathing/hand sway
-        swayPhase += 0.14 + rng.nextDouble() * 0.06;
-        float swayYaw = (float) (Math.sin(swayPhase) * s.yawJitter * 0.65);
-        float swayPitch = (float) (Math.cos(swayPhase * 0.73) * s.pitchJitter * 0.65);
+        return Math.abs(yawDiff) < 38.0f;
+    }
 
-        player.setYaw(player.getYaw() + yawVel + swayYaw);
-        player.setPitch(MathHelper.clamp(player.getPitch() + pitchVel + swayPitch, -89.0f, 89.0f));
-
-        return Math.abs(yawDiff) < 35.0f;
+    private static float mouseGcd(MinecraftClient client) {
+        double sens = client.options.getMouseSensitivity().getValue();
+        double f = sens * 0.6 + 0.2;
+        return (float) (f * f * f * 1.2);
     }
 
     static void stop(MinecraftClient client) {
         if (driving) {
             releaseAll(client);
             driving = false;
-            overshootPending = 0.0f;
-            yawVel = 0.0f;
-            pitchVel = 0.0f;
+            flickTicksLeft = 0;
+            restTicksLeft = 0;
             strafeTicks = 0;
             pauseTicks = 0;
+            wTapTicks = 0;
+            glanceOffsetYaw = 0.0f;
+            glanceTicksLeft = 0;
         }
     }
 

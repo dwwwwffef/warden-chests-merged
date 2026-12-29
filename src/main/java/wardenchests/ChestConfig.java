@@ -79,7 +79,11 @@ public final class ChestConfig {
 
     // --- Travel Commands ---
     public String homeCommand = "/home home";
+    public String homeCommand2 = "/home base";
+    public String homeCommand3 = "";
     public String wardenCommand = "/warp warden";
+    public String wardenCommand2 = "";
+    public String wardenCommand3 = "";
 
     // --- Merged from Warden Auto ---
     public boolean autoWalk = false; // Main menu toggle (learning is ALWAYS ON!)

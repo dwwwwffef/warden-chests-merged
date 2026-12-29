@@ -7,7 +7,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.List;
+import java.util.concurrent.ThreadLocalRandom;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
@@ -15,14 +18,16 @@ import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 
 /**
- * Always-on continuous learner of the player's human walking & camera style.
- * Captures subtle human imperfections (turn speed variance, overshoot, micro-sway,
- * jump cadence, cruise pitch, strafe weave) while strictly filtering out junk
- * (standing still, spinning in place, AFK wiggling, wild flicks, teleports).
+ * Always-on continuous learner of the player's real human walking & camera style.
+ * Besides statistical averages, stores real micro-deltas (yaw/pitch/hold ticks)
+ * and burst-turn snippets while strictly filtering out junk (standing, spinning,
+ * wild flicks, teleports). Longer saturation window (~2400 clean ticks).
  */
 final class HumanStyle {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final int WINDOW_TICKS = 15;
+    private static final int MAX_STRAIGHT_SNIPPETS = 120;
+    private static final int MAX_TURN_BURSTS = 80;
 
     static final class Profile {
         long acceptedSamples;
@@ -30,26 +35,33 @@ final class HumanStyle {
         long spinFiltered;
         long idleFiltered;
 
-        // Running averages of the player's real movement/camera signature
-        double turnSpeedMean = 12.5;     // degrees/tick during purposeful turns
-        double turnSpeedSpread = 4.2;
-        double yawJitter = 0.55;         // subtle human micro-sway while walking straight
-        double pitchJitter = 0.35;
-        double cruisePitch = 4.5;        // typical vertical look angle while running
-        double cruisePitchSpread = 5.0;
-        double overshootRate = 0.18;     // chance to slightly overshoot a big turn
-        double overshootDeg = 3.6;
-        double sprintJumpChance = 0.08;  // chance to jump on flat ground while sprinting
-        double avgJumpInterval = 22.0;   // ticks between sprint-jumps
-        double strafeWeaveRate = 0.14;   // tendency to micro-strafe during small corrections
-        double pauseChance = 0.012;      // natural brief micro-hesitations
+        // Turn burst characteristics (quick discrete mouse flicks, NOT constant gliding)
+        double turnSpeedMean = 14.5;      // peak degrees/tick inside a flick
+        double turnSpeedSpread = 6.2;
+        double deadzoneYawDeg = 5.5;      // human angular slack before moving the mouse again
+        double holdTicksMean = 7.0;       // ticks mouse rests almost still between flicks
+        double yawJitter = 0.35;          // subtle drift during non-still ticks
+        double pitchJitter = 0.25;
+        double cruisePitch = 5.0;
+        double cruisePitchSpread = 6.5;
+        double overshootRate = 0.22;
+        double overshootDeg = 4.2;
+        double sprintJumpChance = 0.085;
+        double avgJumpInterval = 21.0;
+        double strafeWeaveRate = 0.16;
+        double pauseChance = 0.015;
+        double wTapChance = 0.018;        // brief sprint release while adjusting
+
+        // Recorded real human pitch/yaw micro-snippets (small drift when walking straight)
+        List<float[]> straightDrifts = new ArrayList<>(); // {dYaw, dPitch}
+        // Recorded turn-burst profiles (first 2-3 ticks ratio & speed)
+        List<float[]> turnBursts = new ArrayList<>();     // {absYaw, dPitch}
     }
 
     private static Profile profile = new Profile();
     private static boolean dirty;
     private static int ticks;
 
-    // Sliding window for junk filtering
     private record MotionSample(Vec3d pos, float yawDeltaAbs, float yawDeltaSigned, float pitchDelta) {
     }
 
@@ -59,7 +71,8 @@ final class HumanStyle {
     private static float lastPitch;
     private static boolean hadPrev;
     private static float prevYawSign;
-    private static int ticksSinceJump = 0;
+    private static int ticksSinceJump;
+    private static int stillRunTicks;
 
     private HumanStyle() {
     }
@@ -77,6 +90,10 @@ final class HumanStyle {
             if (Files.exists(file())) {
                 Profile loaded = GSON.fromJson(Files.readString(file(), StandardCharsets.UTF_8), Profile.class);
                 if (loaded != null) {
+                    if (loaded.straightDrifts == null) loaded.straightDrifts = new ArrayList<>();
+                    if (loaded.turnBursts == null) loaded.turnBursts = new ArrayList<>();
+                    if (loaded.deadzoneYawDeg < 2.0) loaded.deadzoneYawDeg = 5.5;
+                    if (loaded.holdTicksMean < 2.0) loaded.holdTicksMean = 7.0;
                     profile = loaded;
                 }
             }
@@ -98,12 +115,11 @@ final class HumanStyle {
         }, "warden-style-save").start();
     }
 
-    /** Quality progress from 0.0 to 1.0 based on accepted samples & natural variety. */
+    /** Longer learning curve (~2400 clean ticks to reach ~65%, ~5500+ for 90%+) for authentic capture. */
     static float quality() {
         double n = profile.acceptedSamples;
         if (n <= 0) return 0.0f;
-        // Saturates smoothly: 200 samples ~ 40%, 800 ~ 70%, 2500+ ~ 95-100%
-        double score = 1.0 - Math.exp(-n / 900.0);
+        double score = 1.0 - Math.exp(-n / 2200.0);
         return (float) Math.max(0.0, Math.min(1.0, score));
     }
 
@@ -119,13 +135,19 @@ final class HumanStyle {
         return "Копирка";
     }
 
+    static float[] sampleStraightDrift() {
+        if (profile.straightDrifts == null || profile.straightDrifts.isEmpty()) {
+            return null;
+        }
+        return profile.straightDrifts.get(ThreadLocalRandom.current().nextInt(profile.straightDrifts.size()));
+    }
+
     static void reset() {
         profile = new Profile();
         dirty = true;
         saveAsync();
     }
 
-    /** Always-on tick: learns only when player is walking manually with clean movement. */
     static void tick(MinecraftClient client) {
         ticks++;
         if (dirty && ticks % 600 == 0) {
@@ -139,7 +161,6 @@ final class HumanStyle {
             WINDOW.clear();
             return;
         }
-        // Never learn from our own auto-walker imitation!
         if (HumanWalker.isDriving()) {
             hadPrev = false;
             WINDOW.clear();
@@ -171,15 +192,15 @@ final class HumanStyle {
         lastPitch = pitch;
         ticksSinceJump++;
 
-        // Ignore teleports / server knockback spikes
-        if (horizSpeed > 2.5 || Math.abs(dy) > 2.5 || dYawAbs > 55.0f) {
+        // Ignore teleports / knockback spikes / extreme flicks
+        if (horizSpeed > 2.5 || Math.abs(dy) > 2.5 || dYawAbs > 60.0f) {
             profile.filteredJunk++;
             WINDOW.clear();
             dirty = true;
             return;
         }
 
-        // Standing still or micro-wiggling in place -> filter as idle junk
+        // Standing still or micro-wiggling -> ignore
         if (horizSpeed < 0.045) {
             profile.idleFiltered++;
             profile.filteredJunk++;
@@ -192,7 +213,7 @@ final class HumanStyle {
             WINDOW.removeFirst();
         }
 
-        // Need a small window to detect spinning in place ("кручусь по приколу")
+        // Filter spinning in place
         if (WINDOW.size() >= WINDOW_TICKS) {
             double totalYaw = 0.0;
             Vec3d oldest = WINDOW.peekFirst().pos();
@@ -208,35 +229,55 @@ final class HumanStyle {
             }
         }
 
-        // Clean purposeful walking sample! Update EMA parameters.
-        double alpha = profile.acceptedSamples < 80 ? 0.08 : 0.015;
+        double alpha = profile.acceptedSamples < 150 ? 0.06 : 0.01;
         profile.acceptedSamples++;
         dirty = true;
 
-        if (dYawAbs >= 1.5f && dYawAbs <= 38.0f) {
+        if (dYawAbs < 0.35f && Math.abs(dPitch) < 0.35f) {
+            stillRunTicks++;
+        } else {
+            if (stillRunTicks >= 2 && stillRunTicks <= 40) {
+                profile.holdTicksMean = lerp(profile.holdTicksMean, stillRunTicks, alpha * 2.0);
+            }
+            stillRunTicks = 0;
+        }
+
+        if (dYawAbs >= 2.0f && dYawAbs <= 45.0f) {
             profile.turnSpeedMean = lerp(profile.turnSpeedMean, dYawAbs, alpha);
             profile.turnSpeedSpread = lerp(profile.turnSpeedSpread,
                     Math.abs(dYawAbs - profile.turnSpeedMean), alpha);
+            if (profile.turnBursts.size() < MAX_TURN_BURSTS) {
+                profile.turnBursts.add(new float[]{dYawAbs, dPitch});
+            } else if (ThreadLocalRandom.current().nextInt(6) == 0) {
+                profile.turnBursts.set(ThreadLocalRandom.current().nextInt(MAX_TURN_BURSTS),
+                        new float[]{dYawAbs, dPitch});
+            }
 
-            // Detect slight turn overshoot (sign reversal right after a turn)
             float sign = Math.signum(dYaw);
-            if (prevYawSign != 0.0f && sign != prevYawSign && dYawAbs <= 12.0f) {
+            if (prevYawSign != 0.0f && sign != prevYawSign && dYawAbs <= 14.0f) {
                 profile.overshootRate = lerp(profile.overshootRate, 1.0, alpha * 2.0);
                 profile.overshootDeg = lerp(profile.overshootDeg, dYawAbs, alpha * 2.0);
             } else {
                 profile.overshootRate = lerp(profile.overshootRate, 0.0, alpha * 0.25);
             }
             prevYawSign = sign;
-        } else if (dYawAbs < 1.5f) {
-            // Walking relatively straight -> learn subtle human micro-sway
+        } else if (dYawAbs < 2.0f) {
             profile.yawJitter = lerp(profile.yawJitter, dYawAbs, alpha);
             profile.pitchJitter = lerp(profile.pitchJitter, Math.min(3.5, Math.abs(dPitch)), alpha);
-            profile.cruisePitch = lerp(profile.cruisePitch, MathHelper.clamp(pitch, -20.0, 25.0), alpha);
+            profile.cruisePitch = lerp(profile.cruisePitch, MathHelper.clamp(pitch, -20.0, 28.0), alpha);
             profile.cruisePitchSpread = lerp(profile.cruisePitchSpread,
                     Math.abs(pitch - profile.cruisePitch), alpha);
+            // Save real tiny straight-line drift pairs
+            if (dYawAbs > 0.05f || Math.abs(dPitch) > 0.05f) {
+                if (profile.straightDrifts.size() < MAX_STRAIGHT_SNIPPETS) {
+                    profile.straightDrifts.add(new float[]{dYaw, dPitch});
+                } else if (ThreadLocalRandom.current().nextInt(8) == 0) {
+                    profile.straightDrifts.set(ThreadLocalRandom.current().nextInt(MAX_STRAIGHT_SNIPPETS),
+                            new float[]{dYaw, dPitch});
+                }
+            }
         }
 
-        // Learn sprint-jump rhythm
         if (player.isSprinting() && !player.isOnGround() && player.getVelocity().y > 0.2 && ticksSinceJump > 6) {
             profile.avgJumpInterval = lerp(profile.avgJumpInterval, Math.min(60, ticksSinceJump), alpha * 2.0);
             profile.sprintJumpChance = lerp(profile.sprintJumpChance, 1.0, alpha);
@@ -245,7 +286,6 @@ final class HumanStyle {
             profile.sprintJumpChance = lerp(profile.sprintJumpChance, 0.0, alpha * 0.15);
         }
 
-        // Learn strafe weave frequency
         boolean strafing = client.options.leftKey.isPressed() || client.options.rightKey.isPressed();
         if (client.options.forwardKey.isPressed()) {
             profile.strafeWeaveRate = lerp(profile.strafeWeaveRate, strafing ? 1.0 : 0.0, alpha * 0.5);

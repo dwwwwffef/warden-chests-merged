@@ -79,21 +79,29 @@ final class Travel {
         return send(client, command, false);
     }
 
+    /** Sends one command or a ';'-separated chain only if pvpSeconds() == 0. Returns true if sent. */
     static boolean send(MinecraftClient client, String command, boolean allowDuringPvp) {
         if (client == null || client.player == null || client.getNetworkHandler() == null) {
             return false;
         }
-        String text = command == null ? "" : command.trim().replaceFirst("^/+", "");
-        if (text.isEmpty()) {
+        String raw = command == null ? "" : command.trim();
+        if (raw.isEmpty()) {
             client.player.sendMessage(Text.literal("Команда не задана: J → База… → Команды"), true);
             return false;
         }
         if (!allowDuringPvp && pvpSeconds() > 0) {
-            notifyWaiting(client, "/" + text);
+            notifyWaiting(client, raw);
             return false;
         }
-        client.getNetworkHandler().sendChatCommand(text);
-        return true;
+        boolean sent = false;
+        for (String part : raw.split(";")) {
+            String text = part.trim().replaceFirst("^/+", "");
+            if (!text.isEmpty()) {
+                client.getNetworkHandler().sendChatCommand(text);
+                sent = true;
+            }
+        }
+        return sent;
     }
 
     static void notifyWaiting(MinecraftClient client, String action) {
