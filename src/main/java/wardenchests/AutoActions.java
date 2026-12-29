@@ -1,0 +1,541 @@
+package wardenchests;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ThreadLocalRandom;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.DeathScreen;
+import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.entity.effect.StatusEffectInstance;
+import net.minecraft.entity.effect.StatusEffects;
+import net.minecraft.item.ItemStack;
+import net.minecraft.registry.Registries;
+import net.minecraft.screen.GenericContainerScreenHandler;
+import net.minecraft.screen.slot.SlotActionType;
+import net.minecraft.text.Text;
+import net.minecraft.util.Hand;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.Vec3d;
+
+/**
+ * Merged automation from warden-auto:
+ *  - Auto-respawn on death
+ *  - Auto-TP home on full inventory or low/expired invisibility (waits for pvpSeconds == 0)
+ *  - Auto-eat & auto-potion from hotbar
+ *  - Base chest logistics (storage & supply) using PathFinder + HumanWalker (waits for pvpSeconds == 0)
+ */
+final class AutoActions {
+    enum Phase {
+        IDLE,
+        WAITING_PVP_HOME,
+        WAITING_PVP_STORAGE,
+        WALKING_STORAGE,
+        TRANSFER_STORAGE,
+        WAITING_PVP_SUPPLY,
+        WALKING_SUPPLY,
+        TRANSFER_SUPPLY,
+        WAITING_PVP_RETURN
+    }
+
+    private static Phase phase = Phase.IDLE;
+    private static int chestIdx;
+    private static BlockPos currentTarget;
+    private static int waitTicks;
+    private static int transferDelayTicks;
+    private static int respawnDelayTicks = -1;
+    private static long lastHomeTpMs;
+    private static boolean autoTriggered;
+    private static String homeReason = "";
+
+    // Hotbar consumable state
+    private enum ConsumeState { IDLE, EATING, DRINKING }
+    private static ConsumeState consumeState = ConsumeState.IDLE;
+    private static int prevSlot = -1;
+    private static int consumeCooldown;
+    private static int useTicks;
+
+    private AutoActions() {
+    }
+
+    static Phase getPhase() {
+        return phase;
+    }
+
+    static boolean isBusy() {
+        return phase != Phase.IDLE;
+    }
+
+    static boolean isWalkingBase() {
+        return phase == Phase.WALKING_STORAGE || phase == Phase.WALKING_SUPPLY;
+    }
+
+    static String statusText() {
+        return switch (phase) {
+            case IDLE -> "Ожидание";
+            case WAITING_PVP_HOME -> "Жду PvP → домой (" + homeReason + ")";
+            case WAITING_PVP_STORAGE -> "Жду PvP → склад";
+            case WALKING_STORAGE -> "Иду к складу";
+            case TRANSFER_STORAGE -> "Выгрузка в склад";
+            case WAITING_PVP_SUPPLY -> "Жду PvP → припасы";
+            case WALKING_SUPPLY -> "Иду к припасам";
+            case TRANSFER_SUPPLY -> "Забор припасов";
+            case WAITING_PVP_RETURN -> "Жду PvP → варден";
+        };
+    }
+
+    static void startStorageCycle(MinecraftClient client, boolean manual) {
+        if (allStoragePositions(client).isEmpty()) {
+            say(client, "Сундуки склада не добавлены");
+            return;
+        }
+        chestIdx = 0;
+        autoTriggered = !manual;
+        phase = Phase.WAITING_PVP_STORAGE;
+        waitTicks = 0;
+    }
+
+    static void startSupplyCycle(MinecraftClient client, boolean manual) {
+        if (allSupplyPositions(client).isEmpty()) {
+            say(client, "Сундуки припасов не добавлены");
+            return;
+        }
+        chestIdx = 0;
+        autoTriggered = !manual;
+        phase = Phase.WAITING_PVP_SUPPLY;
+        waitTicks = 0;
+    }
+
+    static void cancel(MinecraftClient client) {
+        phase = Phase.IDLE;
+        currentTarget = null;
+        waitTicks = 0;
+        homeReason = "";
+        HumanWalker.stop(client);
+    }
+
+    static void tick(MinecraftClient client) {
+        if (client == null || client.player == null || client.interactionManager == null) {
+            return;
+        }
+        ChestConfig cfg = ChestConfig.get();
+        ClientPlayerEntity player = client.player;
+
+        // 1. Auto-respawn on death with natural human delay
+        if (cfg.autoRespawn && (client.currentScreen instanceof DeathScreen || !player.isAlive())) {
+            if (respawnDelayTicks < 0) {
+                respawnDelayTicks = 12 + ThreadLocalRandom.current().nextInt(14);
+            } else if (--respawnDelayTicks <= 0) {
+                player.requestRespawn();
+                respawnDelayTicks = -1;
+                cancel(client);
+                say(client, "Авто-возрождение");
+            }
+            return;
+        }
+        respawnDelayTicks = -1;
+
+        // 2. Auto-eat & auto-potion
+        tickConsumables(client, cfg, player);
+
+        // 3. Auto triggers when idle
+        if (phase == Phase.IDLE) {
+            long now = System.currentTimeMillis();
+            boolean inCity = ChestTracker.nearCity(client);
+            int freeMain = countFreeMainSlots(client);
+
+            // Auto-TP home from city on full inventory or low/expired invisibility
+            if (inCity && now - lastHomeTpMs > 20_000L) {
+                if (cfg.autoHomeOnInvisLow && !cfg.potionKey.isEmpty()) {
+                    StatusEffectInstance invis = player.getStatusEffect(StatusEffects.INVISIBILITY);
+                    if (invis != null && !invis.isInfinite() && invis.getDuration() <= cfg.invisWarnSeconds * 20) {
+                        homeReason = "невид. " + (invis.getDuration() / 20) + "с";
+                        phase = Phase.WAITING_PVP_HOME;
+                        autoTriggered = true;
+                        return;
+                    }
+                    if (invis == null && Base.wasInvisible()) {
+                        homeReason = "невид. кончилась";
+                        phase = Phase.WAITING_PVP_HOME;
+                        autoTriggered = true;
+                        return;
+                    }
+                }
+                if (cfg.autoHomeOnFull && freeMain <= cfg.freeSlots) {
+                    homeReason = "инв. полон (" + freeMain + ")";
+                    phase = Phase.WAITING_PVP_HOME;
+                    autoTriggered = true;
+                    return;
+                }
+            }
+
+            // Auto base logistics when NOT in city and PvP is clear
+            if (cfg.autoBaseLogistics && !inCity && !Travel.isInPvp() && client.currentScreen == null) {
+                if (freeMain <= cfg.freeSlots && !allStoragePositions(client).isEmpty()) {
+                    startStorageCycle(client, false);
+                    return;
+                }
+            }
+            return;
+        }
+
+        // 4. Active state machine (ALL teleports & base chest work wait for pvpSeconds == 0!)
+        switch (phase) {
+            case WAITING_PVP_HOME -> {
+                if (Travel.isInPvp()) {
+                    Travel.notifyWaiting(client, "авто-ТП домой (" + homeReason + ")");
+                    return;
+                }
+                if (Travel.send(client, cfg.homeCommand, false)) {
+                    lastHomeTpMs = System.currentTimeMillis();
+                    say(client, "Авто-ТП домой: " + homeReason);
+                    if (cfg.autoBaseLogistics && !allStoragePositions(client).isEmpty()) {
+                        chestIdx = 0;
+                        phase = Phase.WAITING_PVP_STORAGE;
+                    } else {
+                        cancel(client);
+                    }
+                } else {
+                    cancel(client);
+                }
+            }
+            case WAITING_PVP_STORAGE -> {
+                if (Travel.isInPvp()) {
+                    Travel.notifyWaiting(client, "выгрузка в склад");
+                    return;
+                }
+                List<BlockPos> list = allStoragePositions(client);
+                if (chestIdx >= list.size()) {
+                    finishStorageThenSupply(client, cfg);
+                    return;
+                }
+                currentTarget = list.get(chestIdx);
+                phase = Phase.WALKING_STORAGE;
+                waitTicks = 0;
+            }
+            case WALKING_STORAGE -> {
+                if (Travel.isInPvp()) {
+                    phase = Phase.WAITING_PVP_STORAGE;
+                    HumanWalker.stop(client);
+                    return;
+                }
+                PathFinder.tick(client, currentTarget, 0, List.of());
+                if (walkAndOpen(client, currentTarget)) {
+                    phase = Phase.TRANSFER_STORAGE;
+                }
+            }
+            case TRANSFER_STORAGE -> {
+                if (tickTransfer(client, true)) {
+                    chestIdx++;
+                    if (countFreeMainSlots(client) > cfg.freeSlots || chestIdx >= allStoragePositions(client).size()) {
+                        finishStorageThenSupply(client, cfg);
+                    } else {
+                        phase = Phase.WAITING_PVP_STORAGE;
+                    }
+                }
+            }
+            case WAITING_PVP_SUPPLY -> {
+                if (Travel.isInPvp()) {
+                    Travel.notifyWaiting(client, "забор припасов");
+                    return;
+                }
+                List<BlockPos> list = allSupplyPositions(client);
+                if (chestIdx >= list.size()) {
+                    finishLogistics(client, cfg);
+                    return;
+                }
+                currentTarget = list.get(chestIdx);
+                phase = Phase.WALKING_SUPPLY;
+                waitTicks = 0;
+            }
+            case WALKING_SUPPLY -> {
+                if (Travel.isInPvp()) {
+                    phase = Phase.WAITING_PVP_SUPPLY;
+                    HumanWalker.stop(client);
+                    return;
+                }
+                PathFinder.tick(client, currentTarget, 0, List.of());
+                if (walkAndOpen(client, currentTarget)) {
+                    phase = Phase.TRANSFER_SUPPLY;
+                }
+            }
+            case TRANSFER_SUPPLY -> {
+                if (tickTransfer(client, false)) {
+                    chestIdx++;
+                    boolean foodOk = extractId(cfg.foodKey).isEmpty()
+                            || countItemEverywhere(client, extractId(cfg.foodKey)) >= cfg.foodCount;
+                    boolean potOk = extractId(cfg.potionKey).isEmpty()
+                            || countItemEverywhere(client, extractId(cfg.potionKey)) >= cfg.potionCount;
+                    if ((foodOk && potOk) || chestIdx >= allSupplyPositions(client).size()) {
+                        finishLogistics(client, cfg);
+                    } else {
+                        phase = Phase.WAITING_PVP_SUPPLY;
+                    }
+                }
+            }
+            case WAITING_PVP_RETURN -> {
+                if (Travel.isInPvp()) {
+                    Travel.notifyWaiting(client, "возврат на вардена");
+                    return;
+                }
+                Travel.send(client, cfg.wardenCommand, false);
+                cancel(client);
+            }
+            default -> cancel(client);
+        }
+    }
+
+    private static void finishStorageThenSupply(MinecraftClient client, ChestConfig cfg) {
+        HumanWalker.stop(client);
+        if (autoTriggered && !allSupplyPositions(client).isEmpty()) {
+            chestIdx = 0;
+            phase = Phase.WAITING_PVP_SUPPLY;
+            waitTicks = 0;
+        } else {
+            finishLogistics(client, cfg);
+        }
+    }
+
+    private static void finishLogistics(MinecraftClient client, ChestConfig cfg) {
+        HumanWalker.stop(client);
+        say(client, "Базовая логистика завершена");
+        if (autoTriggered && cfg.autoReturnToWarden) {
+            phase = Phase.WAITING_PVP_RETURN;
+        } else {
+            cancel(client);
+        }
+    }
+
+    private static boolean walkAndOpen(MinecraftClient client, BlockPos target) {
+        if (target == null) return true;
+        ClientPlayerEntity player = client.player;
+        if (player.currentScreenHandler instanceof GenericContainerScreenHandler) {
+            HumanWalker.stop(client);
+            return true;
+        }
+        boolean arrived = HumanWalker.walkToBaseChest(client, target);
+        if (!arrived) {
+            waitTicks++;
+            if (waitTicks > 400) {
+                say(client, "Не дошёл до сундука " + formatPos(target));
+                cancel(client);
+            }
+            return false;
+        }
+        if (waitTicks % 15 == 0) {
+            BlockHitResult hit = new BlockHitResult(Vec3d.ofCenter(target), Direction.UP, target, false);
+            client.interactionManager.interactBlock(player, Hand.MAIN_HAND, hit);
+        }
+        waitTicks++;
+        if (waitTicks > 140) {
+            say(client, "Пропускаю сундук " + formatPos(target));
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean tickTransfer(MinecraftClient client, boolean storage) {
+        if (!(client.player.currentScreenHandler instanceof GenericContainerScreenHandler handler)) {
+            return true;
+        }
+        if (transferDelayTicks > 0) {
+            transferDelayTicks--;
+            return false;
+        }
+        ChestConfig cfg = ChestConfig.get();
+        int delayTicks = Math.max(1, Math.round(cfg.lootDelayMs / 50.0f));
+        int chestSize = handler.getRows() * 9;
+        int totalSlots = handler.slots.size();
+
+        if (!storage) {
+            String foodId = extractId(cfg.foodKey);
+            String potionId = extractId(cfg.potionKey);
+            if (!foodId.isEmpty() && countItemEverywhere(client, foodId) < cfg.foodCount
+                    && moveOneMatching(client, handler, chestSize, foodId)) {
+                transferDelayTicks = delayTicks;
+                return false;
+            }
+            if (!potionId.isEmpty() && countItemEverywhere(client, potionId) < cfg.potionCount
+                    && moveOneMatching(client, handler, chestSize, potionId)) {
+                transferDelayTicks = delayTicks;
+                return false;
+            }
+            client.player.closeHandledScreen();
+            return true;
+        } else {
+            int invStart = chestSize;
+            int invEnd = totalSlots - 9;
+            for (int i = invStart; i < invEnd; i++) {
+                ItemStack stack = handler.getSlot(i).getStack();
+                if (!stack.isEmpty() && !Base.isFood(stack) && !Base.isPotion(stack)) {
+                    client.interactionManager.clickSlot(
+                            handler.syncId, i, 0, SlotActionType.QUICK_MOVE, client.player);
+                    transferDelayTicks = delayTicks;
+                    return false;
+                }
+            }
+            client.player.closeHandledScreen();
+            return true;
+        }
+    }
+
+    private static boolean moveOneMatching(MinecraftClient client, GenericContainerScreenHandler handler,
+                                           int chestSize, String targetId) {
+        for (int i = 0; i < chestSize; i++) {
+            ItemStack stack = handler.getSlot(i).getStack();
+            if (!stack.isEmpty() && Registries.ITEM.getId(stack.getItem()).toString().equals(targetId)) {
+                client.interactionManager.clickSlot(
+                        handler.syncId, i, 0, SlotActionType.QUICK_MOVE, client.player);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void tickConsumables(MinecraftClient client, ChestConfig cfg, ClientPlayerEntity player) {
+        if (client.currentScreen != null) {
+            return;
+        }
+        if (consumeCooldown > 0) {
+            consumeCooldown--;
+            return;
+        }
+        if (consumeState != ConsumeState.IDLE) {
+            useTicks--;
+            client.options.useKey.setPressed(true);
+            if (useTicks <= 0 || !player.isUsingItem()) {
+                client.options.useKey.setPressed(false);
+                if (prevSlot != -1) {
+                    player.getInventory().setSelectedSlot(prevSlot);
+                    prevSlot = -1;
+                }
+                consumeState = ConsumeState.IDLE;
+                consumeCooldown = 20;
+            }
+            return;
+        }
+        String potionId = extractId(cfg.potionKey);
+        if (cfg.autoPotion && !potionId.isEmpty() && player.getHealth() <= cfg.lowHealth
+                && !player.hasStatusEffect(StatusEffects.REGENERATION)) {
+            int slot = findHotbarSlot(player, potionId);
+            if (slot >= 0) {
+                startUsing(client, player, slot, ConsumeState.DRINKING, 34);
+                return;
+            }
+        }
+        String foodId = extractId(cfg.foodKey);
+        if (cfg.autoEat && !foodId.isEmpty() && player.getHungerManager().getFoodLevel() <= cfg.lowFood) {
+            int slot = findHotbarSlot(player, foodId);
+            if (slot >= 0) {
+                startUsing(client, player, slot, ConsumeState.EATING, 34);
+            }
+        }
+    }
+
+    private static int findHotbarSlot(ClientPlayerEntity player, String itemId) {
+        for (int i = 0; i < 9; i++) {
+            ItemStack stack = player.getInventory().getStack(i);
+            if (!stack.isEmpty() && Registries.ITEM.getId(stack.getItem()).toString().equals(itemId)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static void startUsing(MinecraftClient client, ClientPlayerEntity player,
+                                   int slot, ConsumeState next, int ticks) {
+        prevSlot = player.getInventory().getSelectedSlot();
+        player.getInventory().setSelectedSlot(slot);
+        client.interactionManager.interactItem(player, Hand.MAIN_HAND);
+        client.options.useKey.setPressed(true);
+        consumeState = next;
+        useTicks = ticks;
+    }
+
+    static List<BlockPos> allStoragePositions(MinecraftClient client) {
+        List<BlockPos> out = new ArrayList<>();
+        for (String s : ChestConfig.get().storageChests) {
+            BlockPos p = parsePos(s);
+            if (p != null) out.add(p);
+        }
+        String world = ChestTracker.worldKey(client);
+        for (String s : ChestConfig.get().storages) {
+            if (s.startsWith(world + "@")) {
+                BlockPos p = parsePos(s.substring(s.indexOf('@') + 1));
+                if (p != null && !out.contains(p)) out.add(p);
+            }
+        }
+        return out;
+    }
+
+    static List<BlockPos> allSupplyPositions(MinecraftClient client) {
+        List<BlockPos> out = new ArrayList<>();
+        for (String s : ChestConfig.get().supplyChests) {
+            BlockPos p = parsePos(s);
+            if (p != null) out.add(p);
+        }
+        String world = ChestTracker.worldKey(client);
+        for (String s : ChestConfig.get().supplies) {
+            if (s.startsWith(world + "@")) {
+                BlockPos p = parsePos(s.substring(s.indexOf('@') + 1));
+                if (p != null && !out.contains(p)) out.add(p);
+            }
+        }
+        return out;
+    }
+
+    static int countFreeMainSlots(MinecraftClient client) {
+        if (client == null || client.player == null) return 27;
+        int free = 0;
+        for (int i = 9; i < 36; i++) {
+            if (client.player.getInventory().getStack(i).isEmpty()) free++;
+        }
+        return free;
+    }
+
+    static int countItemEverywhere(MinecraftClient client, String itemId) {
+        if (client == null || client.player == null || itemId == null || itemId.isBlank()) return 0;
+        int total = 0;
+        for (int i = 0; i < 36; i++) {
+            ItemStack stack = client.player.getInventory().getStack(i);
+            if (!stack.isEmpty() && Registries.ITEM.getId(stack.getItem()).toString().equals(itemId)) {
+                total += stack.getCount();
+            }
+        }
+        ItemStack off = client.player.getOffHandStack();
+        if (!off.isEmpty() && Registries.ITEM.getId(off.getItem()).toString().equals(itemId)) {
+            total += off.getCount();
+        }
+        return total;
+    }
+
+    static String extractId(String key) {
+        if (key == null || key.isBlank()) return "";
+        int bar = key.indexOf('|');
+        return bar >= 0 ? key.substring(0, bar).trim() : key.trim();
+    }
+
+    static String formatPos(BlockPos pos) {
+        return pos.getX() + "," + pos.getY() + "," + pos.getZ();
+    }
+
+    static BlockPos parsePos(String key) {
+        if (key == null || key.isBlank()) return null;
+        String[] parts = key.split(",");
+        if (parts.length != 3) return null;
+        try {
+            return new BlockPos(Integer.parseInt(parts[0].trim()),
+                    Integer.parseInt(parts[1].trim()),
+                    Integer.parseInt(parts[2].trim()));
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static void say(MinecraftClient client, String text) {
+        if (client != null && client.player != null) {
+            client.player.sendMessage(Text.literal("§b[Warden] §f" + text), true);
+        }
+    }
+}
