@@ -231,7 +231,14 @@ final class HumanStyle {
 
     static String unlockStatusLine() {
         int trainPct = qualityPercent();
-        String accStr = String.format(Locale.ROOT, "%.1f", validationPercentExact());
+        float exact = validationPercentExact();
+        if (validationAccuracy() < MIN_VALIDATION_ACCURACY && exact >= 89.95f) {
+            exact = 89.9f;
+        }
+        String accStr = String.format(Locale.ROOT, "%.1f", exact);
+        if (isWalkUnlocked()) {
+            return "Обучение: 100% | Точность: " + accStr + "% (готово)";
+        }
         return "Обучение: " + trainPct + "% | Точность: " + accStr + "% (нужно 100% и >=90%)";
     }
 

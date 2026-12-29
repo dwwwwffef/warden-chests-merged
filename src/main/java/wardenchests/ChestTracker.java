@@ -805,10 +805,8 @@ public final class ChestTracker {
         String walkText = !unlocked ? "Ходьба: БЛОК" : "Ходьба: " + (cfg.autoWalk ? "ВКЛ" : "ВЫКЛ");
         x += UiTheme.badge(context, font, x, y, walkText, walkFg, UiTheme.PANEL_BG,
                 unlocked ? UiTheme.TEX_ICON_ROUTE : UiTheme.TEX_ICON_LOCK) + 4;
-        int trainPct = HumanStyle.qualityPercent();
-        String accStr = String.format(Locale.ROOT, "%.0f", HumanStyle.validationPercentExact());
         x += UiTheme.badge(context, font, x, y,
-                "Обучение: " + trainPct + "% | Точность: " + accStr + "% (нужно 100% и >=90%)",
+                HumanStyle.unlockStatusLine(),
                 unlocked ? UiTheme.EMERALD : UiTheme.ACCENT, UiTheme.PANEL_BG, UiTheme.TEX_ICON_TRAINING) + 4;
         if (AutoActions.isBusy()) {
             UiTheme.badge(context, font, x, y, AutoActions.statusText(), UiTheme.AMBER, UiTheme.PANEL_BG,

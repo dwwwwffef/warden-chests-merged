@@ -25,15 +25,22 @@ import net.minecraft.world.World;
  */
 final class HumanWalker {
     private static final double STUCK_SPEED_THRESHOLD = 0.045;
-    private static final int STUCK_TRIGGER_TICKS = 10; // ~0.5 sec (0.4 - 0.6s window)
-    private static final int MAX_RECOVERY_ATTEMPTS = 3;
-    private static final int NO_GOAL_PROGRESS_LIMIT = 50; // ~2.5s without approaching active goal
-    private static final int WRONG_WAY_LIMIT = 18;
+    private static final int STUCK_TRIGGER_TICKS = 16; // ~0.8s sustained stall before recovery
+    private static final int WALL_TRIGGER_TICKS = 4; // require brief sustained block, not 1 tick
+    private static final int MAX_RECOVERY_ATTEMPTS = 4;
+    private static final int NO_GOAL_PROGRESS_LIMIT = 80; // ~4.0s without approaching active goal
+    private static final int WRONG_WAY_LIMIT = 30;
+    private static final long REROUTE_COOLDOWN_MS = 3000L; // minimum 3.0s cooldown between reroutes
+    private static final double CLOSE_GOAL_PRIORITY_DIST = 10.0; // prioritize nearby goal over reroute/search
     private static final double SOFT_CORRIDOR_HALF_WIDTH = 0.45;
     private static final float MAX_YAW_STEP_HARD = 13.5f;
-    private static final float MAX_PITCH_STEP_HARD = 8.0f;
+    private static final float MAX_PITCH_STEP_HARD = 5.5f;
     private static final float MAX_YAW_ACCEL = 4.2f;
-    private static final float MAX_PITCH_ACCEL = 2.4f;
+    private static final float MAX_PITCH_ACCEL = 1.5f;
+    private static final float MIN_WALK_PITCH = -10.0f; // prevent tilting up into ceiling during pathing/avoidance
+    private static final float MAX_WALK_PITCH = 28.0f;
+    private static final float MIN_NEAR_GOAL_PITCH = -24.0f;
+    private static final float MAX_NEAR_GOAL_PITCH = 34.0f;
     private static final float MANUAL_STEER_THRESHOLD = 3.5f;
 
     private static boolean driving;
@@ -65,6 +72,7 @@ final class HumanWalker {
     private static double lastTickZ;
     private static boolean hasLastPos;
     private static int stuckTicks;
+    private static int wallTicks;
     private static int wrongWayTicks;
     private static int noGoalProgressTicks;
     private static double bestGoalDist = Double.MAX_VALUE;
@@ -73,6 +81,7 @@ final class HumanWalker {
     private static int recoveryStrafeDir;
     private static float recoveryYawBias;
     private static int recoveryAttempts;
+    private static long lastRerouteAtMs;
     private static BlockPos trackedGoal;
     private static Vec3d lastProgressAnchor;
     private static boolean baseGoalSkipped;
@@ -171,17 +180,21 @@ final class HumanWalker {
         BlockPos goal = next.pos();
         updateGoalTracking(player, goal);
 
-        List<BlockPos> path = PathFinder.path(goal);
-        if (path.isEmpty()) {
-            stop(client);
-            return;
-        }
         double dist = player.getEyePos().distanceTo(next.centre());
         if (dist <= 3.0) {
             releaseMoveKeys(client);
             driving = true;
             resetStuckState();
-            lookHuman(client, player, next.centre(), false);
+            lookHuman(client, player, next.centre(), false, true);
+            return;
+        }
+        List<BlockPos> path = PathFinder.path(goal);
+        if (path.isEmpty()) {
+            if (dist <= CLOSE_GOAL_PRIORITY_DIST) {
+                driveTowards(client, next.centre(), false, false, world, goal, true);
+                return;
+            }
+            stop(client);
             return;
         }
         walkAlongPath(client, path, true, world, goal, true);
@@ -207,7 +220,7 @@ final class HumanWalker {
         Vec3d center = Vec3d.ofCenter(target);
         if (player.squaredDistanceTo(center) <= 9.0) {
             stop(client);
-            lookHuman(client, player, center, false);
+            lookHuman(client, player, center, false, true);
             return true;
         }
         List<BlockPos> path = PathFinder.path(target);
@@ -225,6 +238,7 @@ final class HumanWalker {
             trackedGoal = goal;
             recoveryAttempts = 0;
             stuckTicks = 0;
+            wallTicks = 0;
             wrongWayTicks = 0;
             noGoalProgressTicks = 0;
             bestGoalDist = distToGoal;
@@ -403,10 +417,16 @@ final class HumanWalker {
         int obstacleAhead = level != null ? classifyObstacle(level, player, moveDir) : 0;
         int facingObstacle = level != null ? classifyObstacle(level, player, facingDir) : 0;
         boolean wallInFront = facingObstacle >= 2 || (player.horizontalCollision && obstacleAhead >= 2);
+        boolean airborneOrJumping = !player.isOnGround() || client.options.jumpKey.isPressed();
+        if (wallInFront && !airborneOrJumping) {
+            wallTicks++;
+        } else if (!wallInFront) {
+            wallTicks = Math.max(0, wallTicks - 2);
+        }
 
-        // Track stuck & no-progress conditions
+        // Track stuck & no-progress conditions (ignore short stops/pauses and mid-jump ticks)
         boolean tryingToMove = client.options.forwardKey.isPressed() || recoveryTicksLeft > 0 || wallInFront;
-        if (tryingToMove && pauseTicks <= 0) {
+        if (tryingToMove && pauseTicks <= 0 && !airborneOrJumping) {
             if (horizSpeed < STUCK_SPEED_THRESHOLD || wallInFront) {
                 stuckTicks++;
             } else {
@@ -415,57 +435,64 @@ final class HumanWalker {
             noGoalProgressTicks++;
         }
 
-        // Force reroute immediately if going wrong way too long or making zero progress toward goal
+        // Prioritize nearby goal and enforce reroute cooldown so a short stall/jump never resets the target
+        boolean closeToGoal = goal != null && goalDist <= CLOSE_GOAL_PRIORITY_DIST;
         boolean hopelessProgress = wrongWayTicks >= WRONG_WAY_LIMIT
-                || (noGoalProgressTicks >= NO_GOAL_PROGRESS_LIMIT && recoveryAttempts >= 1);
-        if (hopelessProgress && level != null) {
+                || (noGoalProgressTicks >= NO_GOAL_PROGRESS_LIMIT && recoveryAttempts >= 2);
+        if (hopelessProgress && !closeToGoal && level != null && canRerouteNow()) {
             skipAndReroute(client, player, world, goal, cityRoute, "Пересчёт маршрута — тупик/уход от цели");
             return;
         }
 
-        // IMMEDIATE wall avoidance: do NOT hold W into a wall waiting 10 ticks!
-        if ((wallInFront || stuckTicks >= STUCK_TRIGGER_TICKS) && recoveryTicksLeft <= 0 && level != null) {
-            if (wallInFront) {
-                client.options.forwardKey.setPressed(false);
-                client.options.sprintKey.setPressed(false);
-            }
-            if (stuckTicks >= STUCK_TRIGGER_TICKS || wallInFront) {
-                recoveryAttempts++;
-                stuckTicks = 0;
+        // Stop pushing W into a wall immediately, but wait for sustained block/stall before recovery or reroute
+        if (wallInFront && recoveryTicksLeft <= 0) {
+            client.options.forwardKey.setPressed(false);
+            client.options.sprintKey.setPressed(false);
+        }
+        if ((wallTicks >= WALL_TRIGGER_TICKS || stuckTicks >= STUCK_TRIGGER_TICKS) && recoveryTicksLeft <= 0 && level != null) {
+            recoveryAttempts++;
+            stuckTicks = 0;
+            wallTicks = 0;
 
-                if (recoveryAttempts >= MAX_RECOVERY_ATTEMPTS) {
+            if (recoveryAttempts >= MAX_RECOVERY_ATTEMPTS) {
+                if (!closeToGoal && canRerouteNow()) {
                     skipAndReroute(client, player, world, goal, cityRoute, "Обход стены — пересчёт маршрута");
                     return;
                 }
+                recoveryAttempts = MAX_RECOVERY_ATTEMPTS - 1;
+            }
 
-                // Probe multiple angles around the player and pick the clearest passable direction toward goal
-                double[] escape = pickBestEscapeDirection(level, player, facingDir, goalDir);
-                float escapeAngleDeg = (float) escape[0];
-                double bestClearance = escape[1];
+            // Probe multiple angles around the player and pick the clearest passable direction toward goal
+            double[] escape = pickBestEscapeDirection(level, player, facingDir, goalDir);
+            float escapeAngleDeg = (float) escape[0];
+            double bestClearance = escape[1];
 
-                // If boxed in on all sides, stop and rebuild route immediately
-                if (bestClearance < 1.15) {
+            recoveryStrafeDir = escapeAngleDeg < 0.0f ? -1 : 1;
+
+            // If boxed in on all sides, reroute only when far from goal and cooldown has elapsed
+            if (bestClearance < 1.15) {
+                if (!closeToGoal && canRerouteNow()) {
                     skipAndReroute(client, player, world, goal, cityRoute, "Путь заблокирован — пересчёт маршрута");
                     return;
                 }
-
-                recoveryStrafeDir = escapeAngleDeg < 0.0f ? -1 : 1;
-
-                if (obstacleAhead == 1 && facingObstacle == 1 && recoveryAttempts == 1) {
-                    client.options.jumpKey.setPressed(true);
-                    jumpCooldown = 8;
-                    recoveryTicksLeft = 8;
-                    recoveryBackTicks = 0;
-                    recoveryYawBias = 0.0f;
-                } else if (recoveryAttempts == 1) {
-                    recoveryTicksLeft = 10;
-                    recoveryBackTicks = 0;
-                    recoveryYawBias = MathHelper.clamp(escapeAngleDeg, -70.0f, 70.0f);
-                } else {
-                    recoveryTicksLeft = 16;
-                    recoveryBackTicks = 5;
-                    recoveryYawBias = MathHelper.clamp(escapeAngleDeg, -90.0f, 90.0f);
-                }
+                // Keep active goal and perform a gentle local escape step without spamming
+                recoveryTicksLeft = 10;
+                recoveryBackTicks = 4;
+                recoveryYawBias = MathHelper.clamp(escapeAngleDeg, -70.0f, 70.0f);
+            } else if (obstacleAhead == 1 && facingObstacle == 1 && recoveryAttempts == 1) {
+                client.options.jumpKey.setPressed(true);
+                jumpCooldown = 8;
+                recoveryTicksLeft = 8;
+                recoveryBackTicks = 0;
+                recoveryYawBias = 0.0f;
+            } else if (recoveryAttempts == 1) {
+                recoveryTicksLeft = 10;
+                recoveryBackTicks = 0;
+                recoveryYawBias = MathHelper.clamp(escapeAngleDeg, -70.0f, 70.0f);
+            } else {
+                recoveryTicksLeft = 16;
+                recoveryBackTicks = 5;
+                recoveryYawBias = MathHelper.clamp(escapeAngleDeg, -90.0f, 90.0f);
             }
         }
 
@@ -476,7 +503,7 @@ final class HumanWalker {
             float steerYaw = baseYaw + recoveryYawBias;
             Vec3d steerDir = horizontalLookVec(steerYaw);
             Vec3d steerTarget = player.getEyePos().add(steerDir.multiply(4.0));
-            lookHuman(client, player, steerTarget, false);
+            lookHuman(client, player, steerTarget, false, false);
 
             Vec3d actualFacing = horizontalLookVec(player.getYaw());
             int actualObs = level != null ? classifyObstacle(level, player, actualFacing) : 0;
@@ -520,7 +547,8 @@ final class HumanWalker {
             return;
         }
 
-        boolean straight = lookHuman(client, player, targetVec, wantSprint);
+        boolean nearGoalLook = goal != null && goalDist <= 6.0;
+        boolean straight = lookHuman(client, player, targetVec, wantSprint, nearGoalLook);
 
         // Re-check facing direction AFTER camera turn before pressing W!
         Vec3d postTurnFacing = horizontalLookVec(player.getYaw());
@@ -571,14 +599,24 @@ final class HumanWalker {
         }
     }
 
+    private static boolean canRerouteNow() {
+        return System.currentTimeMillis() - lastRerouteAtMs >= REROUTE_COOLDOWN_MS;
+    }
+
     private static void skipAndReroute(MinecraftClient client, ClientPlayerEntity player,
                                        String world, BlockPos goal, boolean cityRoute, String message) {
+        long now = System.currentTimeMillis();
+        if (now - lastRerouteAtMs < REROUTE_COOLDOWN_MS) {
+            return;
+        }
+        lastRerouteAtMs = now;
         recoveryAttempts = 0;
         wrongWayTicks = 0;
         noGoalProgressTicks = 0;
         stuckTicks = 0;
+        wallTicks = 0;
         if (cityRoute && world != null && goal != null) {
-            Route.skip(world, goal, System.currentTimeMillis() + 60_000L);
+            Route.skip(world, goal, now + 60_000L);
             Route.update(client, world);
             if (player != null) {
                 player.sendMessage(Text.literal("§e[Warden] §f" + message), true);
@@ -600,7 +638,8 @@ final class HumanWalker {
      *  - Yields cleanly to Loot auto-turn and manual mouse movement
      *  - Continuous proportional velocity with low-pass inertia, acceleration limit, and GCD
      */
-    private static boolean lookHuman(MinecraftClient client, ClientPlayerEntity player, Vec3d targetVec, boolean movingFast) {
+    private static boolean lookHuman(MinecraftClient client, ClientPlayerEntity player, Vec3d targetVec,
+                                     boolean movingFast, boolean nearGoal) {
         HumanStyle.Profile s = HumanStyle.get();
 
         // Never fight Loot's auto-turn controller in the same tick
@@ -639,10 +678,13 @@ final class HumanWalker {
         double dy = targetVec.y - eye.y;
         double horiz = Math.hypot(dx, dz);
 
+        float minPitch = nearGoal ? MIN_NEAR_GOAL_PITCH : MIN_WALK_PITCH;
+        float maxAllowedPitch = nearGoal ? MAX_NEAR_GOAL_PITCH : MAX_WALK_PITCH;
+
         float targetYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
         float desiredPitch = movingFast
-                ? (float) MathHelper.clamp(s.cruisePitch, -18.0, 26.0)
-                : (float) MathHelper.clamp(-Math.toDegrees(Math.atan2(dy, Math.max(0.2, horiz))), -42.0, 42.0);
+                ? (float) MathHelper.clamp(s.cruisePitch, Math.max(minPitch, -8.0f), 24.0f)
+                : (float) MathHelper.clamp(-Math.toDegrees(Math.atan2(dy, Math.max(0.2, horiz))), minPitch, maxAllowedPitch);
 
         float yawDiff = MathHelper.wrapDegrees(targetYaw - player.getYaw());
         float pitchDiff = desiredPitch - player.getPitch();
@@ -688,7 +730,13 @@ final class HumanWalker {
 
         if (dYaw != 0.0f || dPitch != 0.0f) {
             player.setYaw(player.getYaw() + dYaw);
-            player.setPitch(MathHelper.clamp(player.getPitch() + dPitch, -89.0f, 89.0f));
+            float curPitch = player.getPitch();
+            float nextPitch = MathHelper.clamp(curPitch + dPitch, -89.0f, 89.0f);
+            // Forbid pushing pitch upward into the ceiling during pathing/avoidance
+            if (nextPitch < minPitch && dPitch < 0.0f) {
+                nextPitch = curPitch < minPitch ? curPitch : minPitch;
+            }
+            player.setPitch(nextPitch);
         }
 
         lastCommandedYaw = player.getYaw();
@@ -813,6 +861,7 @@ final class HumanWalker {
 
     private static void resetStuckState() {
         stuckTicks = 0;
+        wallTicks = 0;
         wrongWayTicks = 0;
         noGoalProgressTicks = 0;
         bestGoalDist = Double.MAX_VALUE;

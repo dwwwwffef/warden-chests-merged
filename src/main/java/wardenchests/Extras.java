@@ -157,10 +157,12 @@ final class Extras {
                 context.fill((int) p[0] - 3, (int) p[1] - 3, (int) p[0] + 3, (int) p[1] + 3, jump ? 0xFFFF40FF : 0xFFFFFF00);
             }
         }
-        // The arrow leads along the path, a few blocks ahead, not straight through the walls.
+        double distToGoal = Math.sqrt(next.pos().getSquaredDistance(client.player.getBlockPos()));
+        boolean closeGoal = distToGoal <= 10.0;
+        // The arrow leads along the path, a few blocks ahead; if the goal is close, prioritize it over "(ищу путь)".
         Vec3d target = path.isEmpty() ? next.centre()
                 : onFloor(path.get(Math.min(path.size() - 1, start + 2)));
-        String note = path.isEmpty() ? " (ищу путь)" : PathFinder.complete() ? ""
+        String note = path.isEmpty() ? (closeGoal ? "" : " (ищу путь)") : PathFinder.complete() ? ""
                 : PathFinder.wardenOnTheWay() ? " (варден на пути)" : " (путь не до конца)";
         int up = next.pos().getY() - client.player.getBlockPos().getY();
         if (Math.abs(up) >= 3) {
@@ -169,10 +171,9 @@ final class Extras {
         if (!path.isEmpty() && PathFinder.damage() > 0) {
             note += " · прыжок −" + PathFinder.damage() / 2.0 + "♥";
         }
-        String caption = "№1 " + next.status() + " "
-                + Math.round(Math.sqrt(next.pos().getSquaredDistance(client.player.getBlockPos()))) + "м" + note;
-        if (path.isEmpty()) {
-            // No arrow yet: a straight one would point through the walls.
+        String caption = "№1 " + next.status() + " " + Math.round(distToGoal) + "м" + note;
+        if (path.isEmpty() && !closeGoal) {
+            // No arrow yet for distant targets: a straight one would point through the walls.
             context.drawCenteredTextWithShadow(client.textRenderer, Text.literal(caption),
                     context.getScaledWindowWidth() / 2, context.getScaledWindowHeight() / 2 - 40, 0xFF00E5FF);
         } else {
