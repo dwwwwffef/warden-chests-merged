@@ -558,7 +558,8 @@ final class HumanWalker {
         }
 
         boolean autoStepJump = (postFacingObs == 1 || obstacleAhead == 1) && player.isOnGround() && jumpCooldown <= 0;
-        boolean safeToSprintJump = wantSprint && postFacingObs == 0 && obstacleAhead == 0 && player.isOnGround() && jumpCooldown <= 0
+        boolean safeToSprintJump = wantSprint && straight && postFacingObs == 0 && obstacleAhead == 0
+                && player.isOnGround() && jumpCooldown <= 0
                 && rng.nextDouble() < Math.max(0.03, Math.min(0.20, s.sprintJumpChance));
         if ((needJump && canGoForward) || autoStepJump || safeToSprintJump) {
             client.options.jumpKey.setPressed(true);

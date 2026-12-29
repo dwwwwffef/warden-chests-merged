@@ -467,7 +467,7 @@ final class HumanStyle {
             WINDOW.clear();
             return;
         }
-        if (HumanWalker.isDriving() || Loot.isTurning()) {
+        if (HumanWalker.isDriving() || Loot.isTurning() || AutoActions.isBusy()) {
             hadPrev = false;
             WINDOW.clear();
             return;

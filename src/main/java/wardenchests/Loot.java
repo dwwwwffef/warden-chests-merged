@@ -484,6 +484,7 @@ final class Loot {
         turningTo = null;
         OPENED.put(pos, new long[] {best.readyAt, now});
         client.interactionManager.interactBlock(player, Hand.MAIN_HAND, bestHit);
+        player.swingHand(Hand.MAIN_HAND);
         usedByMod = true; // after the call: using a block marks it as the player's
     }
 

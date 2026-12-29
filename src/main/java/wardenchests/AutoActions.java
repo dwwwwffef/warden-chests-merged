@@ -327,9 +327,23 @@ final class AutoActions {
             }
             return false;
         }
-        if (waitTicks % 15 == 0) {
-            BlockHitResult hit = new BlockHitResult(Vec3d.ofCenter(target), Direction.UP, target, false);
-            client.interactionManager.interactBlock(player, Hand.MAIN_HAND, hit);
+        if (waitTicks % 18 == 0) {
+            Vec3d eye = player.getEyePos();
+            Vec3d center = Vec3d.ofCenter(target);
+            Vec3d toChest = center.subtract(eye);
+            double dot = toChest.lengthSquared() > 1.0e-4
+                    ? toChest.normalize().dotProduct(player.getRotationVec(1.0F))
+                    : 1.0;
+            if (dot > 0.72) {
+                net.minecraft.util.hit.BlockHitResult hit = client.world.raycast(new net.minecraft.world.RaycastContext(
+                        eye, center,
+                        net.minecraft.world.RaycastContext.ShapeType.OUTLINE,
+                        net.minecraft.world.RaycastContext.FluidHandling.NONE, player));
+                if (hit.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK && hit.getBlockPos().equals(target)) {
+                    client.interactionManager.interactBlock(player, Hand.MAIN_HAND, hit);
+                    player.swingHand(Hand.MAIN_HAND);
+                }
+            }
         }
         waitTicks++;
         if (waitTicks > 140) {
@@ -348,7 +362,8 @@ final class AutoActions {
             return false;
         }
         ChestConfig cfg = ChestConfig.get();
-        int delayTicks = Math.max(1, Math.round(cfg.lootDelayMs / 50.0f));
+        int baseDelay = Math.max(2, Math.round(cfg.lootDelayMs / 50.0f));
+        int delayTicks = Math.max(2, baseDelay + java.util.concurrent.ThreadLocalRandom.current().nextInt(-1, 3));
         int chestSize = handler.getRows() * 9;
         int totalSlots = handler.slots.size();
 
