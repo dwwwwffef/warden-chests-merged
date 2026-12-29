@@ -7,14 +7,14 @@ import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.gui.widget.TextFieldWidget;
 import net.minecraft.text.Text;
 
-/** Dark-glass screen with 3 Home + 3 Warden commands (each supports ';'-separated chains, waiting for PvP = 0). */
+/** Dark-glass screen with 2 Home + 2 Warden entries, each with optional anarchy number/command and ';'-chains. */
 public final class CommandScreen extends Screen {
-    private static final int PANEL_W = 340;
-    private static final int PANEL_H = 228;
+    private static final int PANEL_W = 360;
+    private static final int PANEL_H = 212;
     private final Screen parent;
 
     public CommandScreen(Screen parent) {
-        super(Text.literal("Команды телепорта"));
+        super(Text.literal("Команды и анархии"));
         this.parent = parent;
     }
 
@@ -25,28 +25,38 @@ public final class CommandScreen extends Screen {
         int px = (width - PANEL_W) / 2;
         int py = Math.max(4, (height - PANEL_H) / 2);
 
-        row(px, py + 30, "Дом 1 (K):", c.homeCommand, v -> c.homeCommand = v);
-        row(px, py + 54, "Дом 2:", c.homeCommand2, v -> c.homeCommand2 = v);
-        row(px, py + 78, "Дом 3:", c.homeCommand3, v -> c.homeCommand3 = v);
+        entryRow(px, py + 42, c.homeAnarchy, v -> c.homeAnarchy = v,
+                c.homeCommand, v -> c.homeCommand = v);
+        entryRow(px, py + 68, c.homeAnarchy2, v -> c.homeAnarchy2 = v,
+                c.homeCommand2, v -> c.homeCommand2 = v);
 
-        row(px, py + 110, "Варден 1 (N):", c.wardenCommand, v -> c.wardenCommand = v);
-        row(px, py + 134, "Варден 2:", c.wardenCommand2, v -> c.wardenCommand2 = v);
-        row(px, py + 158, "Варден 3:", c.wardenCommand3, v -> c.wardenCommand3 = v);
+        entryRow(px, py + 110, c.wardenAnarchy, v -> c.wardenAnarchy = v,
+                c.wardenCommand, v -> c.wardenCommand = v);
+        entryRow(px, py + 136, c.wardenAnarchy2, v -> c.wardenAnarchy2 = v,
+                c.wardenCommand2, v -> c.wardenCommand2 = v);
 
-        button("Назад", px + (PANEL_W - 120) / 2, py + 200, 120, this::close);
+        button("Назад", px + (PANEL_W - 120) / 2, py + 182, 120, this::close);
     }
 
-    private void row(int px, int y, String label, String value, Consumer<String> setter) {
-        TextFieldWidget field = new TextFieldWidget(textRenderer, px + 78, y, 200, 18, Text.literal(label));
-        field.setMaxLength(160);
-        field.setText(value == null ? "" : value);
-        field.setChangedListener(setter);
-        addDrawableChild(field);
+    private void entryRow(int px, int y,
+                          String anarchyVal, Consumer<String> setAnarchy,
+                          String cmdVal, Consumer<String> setCmd) {
+        TextFieldWidget anField = new TextFieldWidget(textRenderer, px + 68, y, 64, 18, Text.literal("Ан."));
+        anField.setMaxLength(32);
+        anField.setText(anarchyVal == null ? "" : anarchyVal);
+        anField.setChangedListener(setAnarchy);
+        addDrawableChild(anField);
 
-        button("▶", px + 284, y - 1, 44, () -> {
+        TextFieldWidget cmdField = new TextFieldWidget(textRenderer, px + 138, y, 174, 18, Text.literal("Команда"));
+        cmdField.setMaxLength(160);
+        cmdField.setText(cmdVal == null ? "" : cmdVal);
+        cmdField.setChangedListener(setCmd);
+        addDrawableChild(cmdField);
+
+        button("▶", px + 318, y - 1, 32, () -> {
             ChestConfig.save();
             client.setScreen(null);
-            Travel.send(client, field.getText(), false);
+            Travel.sendWithAnarchy(client, anField.getText(), cmdField.getText(), false);
         });
     }
 
@@ -61,20 +71,23 @@ public final class CommandScreen extends Screen {
         int px = (width - PANEL_W) / 2;
         int py = Math.max(4, (height - PANEL_H) / 2);
         UiTheme.panel(context, px, py, PANEL_W, PANEL_H);
-        UiTheme.headerBar(context, textRenderer, px, py, PANEL_W, 22,
-                "Команды телепорта", Travel.isInPvp() ? "PvP " + Travel.pvpSeconds() + "с" : "OK");
+        String curAn = ChestTracker.currentAnarchy(client);
+        String right = (curAn == null ? "Ан: ?" : "Ан-" + curAn)
+                + (Travel.isInPvp() ? " · PvP " + Travel.pvpSeconds() + "с" : "");
+        UiTheme.headerBar(context, textRenderer, px, py, PANEL_W, 22, "Команды и анархии", right);
 
-        context.drawTextWithShadow(textRenderer, Text.literal("Дом 1 (K):"), px + 10, py + 35, UiTheme.MUTED);
-        context.drawTextWithShadow(textRenderer, Text.literal("Дом 2:"), px + 10, py + 59, UiTheme.MUTED);
-        context.drawTextWithShadow(textRenderer, Text.literal("Дом 3:"), px + 10, py + 83, UiTheme.MUTED);
+        context.drawTextWithShadow(textRenderer, Text.literal("Анархия"), px + 68, py + 29, UiTheme.MUTED);
+        context.drawTextWithShadow(textRenderer, Text.literal("Команда (можно через ';')"), px + 138, py + 29, UiTheme.MUTED);
 
-        context.drawTextWithShadow(textRenderer, Text.literal("Варден 1 (N):"), px + 10, py + 115, UiTheme.MUTED);
-        context.drawTextWithShadow(textRenderer, Text.literal("Варден 2:"), px + 10, py + 139, UiTheme.MUTED);
-        context.drawTextWithShadow(textRenderer, Text.literal("Варден 3:"), px + 10, py + 163, UiTheme.MUTED);
+        context.drawTextWithShadow(textRenderer, Text.literal("Дом 1 (K):"), px + 10, py + 47, UiTheme.TEXT);
+        context.drawTextWithShadow(textRenderer, Text.literal("Дом 2:"), px + 10, py + 73, UiTheme.TEXT);
+
+        context.drawTextWithShadow(textRenderer, Text.literal("Вард. 1 (N):"), px + 10, py + 115, UiTheme.TEXT);
+        context.drawTextWithShadow(textRenderer, Text.literal("Вард. 2:"), px + 10, py + 141, UiTheme.TEXT);
 
         context.drawCenteredTextWithShadow(textRenderer,
-                Text.literal("Можно цепочки через ';' (пример: /an204; /home home) · ждут PvP=0"),
-                width / 2, py + 184, UiTheme.MUTED);
+                Text.literal("В поле «Анархия» пиши номер (204) или команду (/an204) · ждёт PvP=0"),
+                width / 2, py + 164, UiTheme.MUTED);
 
         super.render(context, mouseX, mouseY, delta);
     }

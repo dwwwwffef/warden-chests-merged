@@ -187,7 +187,7 @@ final class AutoActions {
                     Travel.notifyWaiting(client, "авто-ТП домой (" + homeReason + ")");
                     return;
                 }
-                if (Travel.send(client, cfg.homeCommand, false)) {
+                if (Travel.sendWithAnarchy(client, cfg.homeAnarchy, cfg.homeCommand, false)) {
                     lastHomeTpMs = System.currentTimeMillis();
                     say(client, "Авто-ТП домой: " + homeReason);
                     if (cfg.autoBaseLogistics && !allStoragePositions(client).isEmpty()) {
@@ -279,7 +279,7 @@ final class AutoActions {
                     Travel.notifyWaiting(client, "возврат на вардена");
                     return;
                 }
-                Travel.send(client, cfg.wardenCommand, false);
+                Travel.sendWithAnarchy(client, cfg.wardenAnarchy, cfg.wardenCommand, false);
                 cancel(client);
             }
             default -> cancel(client);
@@ -455,11 +455,14 @@ final class AutoActions {
 
     static List<BlockPos> allStoragePositions(MinecraftClient client) {
         List<BlockPos> out = new ArrayList<>();
-        for (String s : ChestConfig.get().storageChests) {
-            BlockPos p = parsePos(s);
-            if (p != null) out.add(p);
-        }
         String world = ChestTracker.worldKey(client);
+        if (world.endsWith("#?")) {
+            return out;
+        }
+        for (String s : ChestConfig.get().storageChests) {
+            BlockPos p = parseWorldScoped(s, world);
+            if (p != null && !out.contains(p)) out.add(p);
+        }
         for (String s : ChestConfig.get().storages) {
             if (s.startsWith(world + "@")) {
                 BlockPos p = parsePos(s.substring(s.indexOf('@') + 1));
@@ -471,11 +474,14 @@ final class AutoActions {
 
     static List<BlockPos> allSupplyPositions(MinecraftClient client) {
         List<BlockPos> out = new ArrayList<>();
-        for (String s : ChestConfig.get().supplyChests) {
-            BlockPos p = parsePos(s);
-            if (p != null) out.add(p);
-        }
         String world = ChestTracker.worldKey(client);
+        if (world.endsWith("#?")) {
+            return out;
+        }
+        for (String s : ChestConfig.get().supplyChests) {
+            BlockPos p = parseWorldScoped(s, world);
+            if (p != null && !out.contains(p)) out.add(p);
+        }
         for (String s : ChestConfig.get().supplies) {
             if (s.startsWith(world + "@")) {
                 BlockPos p = parsePos(s.substring(s.indexOf('@') + 1));
@@ -483,6 +489,17 @@ final class AutoActions {
             }
         }
         return out;
+    }
+
+    private static BlockPos parseWorldScoped(String entry, String currentWorld) {
+        if (entry == null || entry.isBlank()) return null;
+        int at = entry.lastIndexOf('@');
+        if (at >= 0) {
+            String savedWorld = entry.substring(0, at);
+            if (!savedWorld.equals(currentWorld)) return null;
+            return parsePos(entry.substring(at + 1));
+        }
+        return parsePos(entry);
     }
 
     static int countFreeMainSlots(MinecraftClient client) {

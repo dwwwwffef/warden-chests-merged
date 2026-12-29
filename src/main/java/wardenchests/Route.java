@@ -201,25 +201,27 @@ final class Route {
         countKeys(client);
         watchPlayers(client, now);
 
-        // If a favorite route is active, replay its ordered spots (skipping already-visited/dangerous ones)
+        // If a favorite route is active and belongs to this anarchy/world, replay its ordered spots
         if (cfg.activeFavoriteRoute >= 0 && cfg.activeFavoriteRoute < cfg.favoriteRoutes.size()) {
             ChestConfig.FavoriteRoute fav = cfg.favoriteRoutes.get(cfg.activeFavoriteRoute);
-            Map<String, ChestConfig.Chest> known = new HashMap<>();
-            for (ChestConfig.Chest c : cfg.chests) {
-                if (c.world.equals(world)) known.put(ChestConfig.spot(c.x, c.y, c.z), c);
+            if (fav.world == null || fav.world.isEmpty() || fav.world.equals(world)) {
+                Map<String, ChestConfig.Chest> known = new HashMap<>();
+                for (ChestConfig.Chest c : cfg.chests) {
+                    if (c.world.equals(world)) known.put(ChestConfig.spot(c.x, c.y, c.z), c);
+                }
+                List<Target> favTargets = new ArrayList<>();
+                for (String spot : fav.spots) {
+                    BlockPos pos = AutoActions.parsePos(spot);
+                    if (pos == null) continue;
+                    String kind = cfg.spots.getOrDefault(spot, "plain");
+                    Long until = SKIP.get(world + "@" + spot);
+                    if (until != null && now < until) continue;
+                    favTargets.add(new Target(pos, kind, known.get(spot)));
+                }
+                route = favTargets;
+                routeWorld = world;
+                return;
             }
-            List<Target> favTargets = new ArrayList<>();
-            for (String spot : fav.spots) {
-                BlockPos pos = AutoActions.parsePos(spot);
-                if (pos == null) continue;
-                String kind = cfg.spots.getOrDefault(spot, "plain");
-                Long until = SKIP.get(world + "@" + spot);
-                if (until != null && now < until) continue;
-                favTargets.add(new Target(pos, kind, known.get(spot)));
-            }
-            route = favTargets;
-            routeWorld = world;
-            return;
         }
 
         List<Target> left = targets(client, world, now);

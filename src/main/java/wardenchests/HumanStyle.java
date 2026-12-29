@@ -26,8 +26,8 @@ import net.minecraft.util.math.Vec3d;
 final class HumanStyle {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final int WINDOW_TICKS = 15;
-    private static final int MAX_STRAIGHT_SNIPPETS = 120;
-    private static final int MAX_TURN_BURSTS = 80;
+    private static final int MAX_STRAIGHT_SNIPPETS = 240;
+    private static final int MAX_TURN_BURSTS = 160;
 
     static final class Profile {
         long acceptedSamples;
@@ -115,11 +115,11 @@ final class HumanStyle {
         }, "warden-style-save").start();
     }
 
-    /** Longer learning curve (~2400 clean ticks to reach ~65%, ~5500+ for 90%+) for authentic capture. */
+    /** ~2x longer learning curve (~4400 clean ticks for ~63%, ~10000+ for 90%+) for authentic capture. */
     static float quality() {
         double n = profile.acceptedSamples;
         if (n <= 0) return 0.0f;
-        double score = 1.0 - Math.exp(-n / 2200.0);
+        double score = 1.0 - Math.exp(-n / 4400.0);
         return (float) Math.max(0.0, Math.min(1.0, score));
     }
 
@@ -229,7 +229,7 @@ final class HumanStyle {
             }
         }
 
-        double alpha = profile.acceptedSamples < 150 ? 0.06 : 0.01;
+        double alpha = profile.acceptedSamples < 300 ? 0.03 : 0.005;
         profile.acceptedSamples++;
         dirty = true;
 

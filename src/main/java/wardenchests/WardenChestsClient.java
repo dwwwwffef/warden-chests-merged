@@ -38,10 +38,10 @@ public final class WardenChestsClient implements ClientModInitializer {
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (home.wasPressed()) {
-                Travel.send(client, ChestConfig.get().homeCommand);
+                Travel.sendWithAnarchy(client, ChestConfig.get().homeAnarchy, ChestConfig.get().homeCommand, false);
             }
             while (warden.wasPressed()) {
-                Travel.send(client, ChestConfig.get().wardenCommand);
+                Travel.sendWithAnarchy(client, ChestConfig.get().wardenAnarchy, ChestConfig.get().wardenCommand, false);
             }
             while (walk.wasPressed()) {
                 boolean next = !ChestConfig.get().autoWalk;

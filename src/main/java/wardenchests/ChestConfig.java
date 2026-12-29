@@ -77,12 +77,16 @@ public final class ChestConfig {
     public List<FavoriteRoute> favoriteRoutes = new ArrayList<>();
     public int activeFavoriteRoute = -1; // -1 = dynamic optimal route
 
-    // --- Travel Commands ---
+    // --- Travel Commands (with optional anarchy number/command) ---
     public String homeCommand = "/home home";
+    public String homeAnarchy = "";
     public String homeCommand2 = "/home base";
+    public String homeAnarchy2 = "";
     public String homeCommand3 = "";
     public String wardenCommand = "/warp warden";
+    public String wardenAnarchy = "";
     public String wardenCommand2 = "";
+    public String wardenAnarchy2 = "";
     public String wardenCommand3 = "";
 
     // --- Merged from Warden Auto ---

@@ -71,7 +71,14 @@ public final class BaseScreen extends Screen {
     private void addTargetedChest(boolean storage) {
         if (client.crosshairTarget instanceof net.minecraft.util.hit.BlockHitResult hit
                 && client.crosshairTarget.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK) {
-            String key = AutoActions.formatPos(hit.getBlockPos());
+            String world = ChestTracker.worldKey(client);
+            if (world.endsWith("#?")) {
+                if (client.player != null) {
+                    client.player.sendMessage(Text.literal("§c[Warden] Анархия не определена — подожди 1 сек"), true);
+                }
+                return;
+            }
+            String key = world + "@" + AutoActions.formatPos(hit.getBlockPos());
             ChestConfig c = ChestConfig.get();
             if (storage) {
                 if (!c.storageChests.contains(key)) c.storageChests.add(key);
@@ -83,7 +90,7 @@ public final class BaseScreen extends Screen {
             ChestConfig.save();
             if (client.player != null) {
                 client.player.sendMessage(Text.literal("§b[Warden] §fДобавлен сундук "
-                        + (storage ? "склада: " : "припасов: ") + key), true);
+                        + (storage ? "склада: " : "припасов: ") + AutoActions.formatPos(hit.getBlockPos())), true);
             }
         }
     }

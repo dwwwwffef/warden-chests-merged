@@ -14,8 +14,9 @@ import net.minecraft.util.hit.HitResult;
 import wardenchests.mixin.BossBarHudAccessor;
 
 /**
- * Unified PvP mode countdown (BossBar + combat + city chest opening)
- * and safe teleport command sender. Every auto-TP waits until pvpSeconds() == 0.
+ * Unified PvP mode countdown (BossBar + combat + city chest opening),
+ * anarchy-aware switching, and safe teleport command sender.
+ * Every auto-TP waits until pvpSeconds() == 0.
  */
 final class Travel {
     private static final Pattern NUMBER = Pattern.compile("(\\d+)\\s*сек");
@@ -23,10 +24,15 @@ final class Travel {
     private static boolean wasAttackPressed;
     private static long lastWaitNoticeMs;
 
+    // Pending follow-up teleport after switching anarchy
+    private static String pendingAnarchy = "";
+    private static String pendingCommand = "";
+    private static int pendingDelayTicks = 0;
+    private static long pendingExpireMs = 0L;
+
     private Travel() {
     }
 
-    /** A city chest was opened or combat started. */
     static void pvpStarted() {
         long duration = Math.max(15, ChestConfig.get().pvpCooldownSeconds) * 1000L;
         until = Math.max(until, System.currentTimeMillis() + duration);
@@ -49,6 +55,7 @@ final class Travel {
         if (player == null || !player.isAlive()) {
             until = 0;
             wasAttackPressed = false;
+            clearPending();
             return;
         }
         boolean attackPressed = client.options.attackKey.isPressed();
@@ -63,7 +70,6 @@ final class Travel {
                 && other != player) {
             pvpStarted();
         }
-        // Server bossbar countdown is authoritative when present.
         for (ClientBossBar bar : ((BossBarHudAccessor) client.inGameHud.getBossBarHud())
                 .wardenChests$getBars().values()) {
             String name = bar.getName().getString().replaceAll("§.", "").toLowerCase(Locale.ROOT);
@@ -72,21 +78,74 @@ final class Travel {
                 until = System.currentTimeMillis() + Integer.parseInt(m.group(1)) * 1000L;
             }
         }
+
+        // Execute queued command once we arrive on the target anarchy and PvP is clear
+        if (!pendingCommand.isEmpty()) {
+            if (System.currentTimeMillis() > pendingExpireMs) {
+                clearPending();
+                return;
+            }
+            if (pendingDelayTicks > 0) {
+                pendingDelayTicks--;
+                return;
+            }
+            String curAnarchy = ChestTracker.currentAnarchy(client);
+            String targetDigits = extractDigits(pendingAnarchy);
+            boolean arrived = targetDigits.isEmpty() || targetDigits.equals(curAnarchy);
+            if (arrived && pvpSeconds() == 0) {
+                String cmd = pendingCommand;
+                clearPending();
+                send(client, cmd, false);
+            }
+        }
     }
 
-    /** Sends a command only if pvpSeconds() == 0. Returns true if sent. */
+    /** Sends a command, optionally switching to the specified anarchy first (e.g. "204" or "/an204"). */
+    static boolean sendWithAnarchy(MinecraftClient client, String anarchy, String command, boolean allowDuringPvp) {
+        if (client == null || client.player == null || client.getNetworkHandler() == null) {
+            return false;
+        }
+        String aRaw = anarchy == null ? "" : anarchy.trim();
+        String cRaw = command == null ? "" : command.trim();
+        if (aRaw.isEmpty()) {
+            return send(client, cRaw, allowDuringPvp);
+        }
+        if (!allowDuringPvp && pvpSeconds() > 0) {
+            notifyWaiting(client, aRaw + " → " + cRaw);
+            return false;
+        }
+        String curAnarchy = ChestTracker.currentAnarchy(client);
+        String targetDigits = extractDigits(aRaw);
+        if (!targetDigits.isEmpty() && targetDigits.equals(curAnarchy)) {
+            return send(client, cRaw, allowDuringPvp);
+        }
+        // Switch anarchy first, then queue the follow-up command
+        String switchCmd = aRaw.startsWith("/") ? aRaw : "/an" + targetDigits;
+        if (!send(client, switchCmd, allowDuringPvp)) {
+            return false;
+        }
+        if (!cRaw.isEmpty()) {
+            pendingAnarchy = aRaw;
+            pendingCommand = cRaw;
+            pendingDelayTicks = 35; // allow scoreboard/world switch
+            pendingExpireMs = System.currentTimeMillis() + 20_000L;
+            client.player.sendMessage(
+                    Text.literal("§b[Warden] §fПерехожу на анархию " + aRaw + " → затем " + cRaw), true);
+        }
+        return true;
+    }
+
     static boolean send(MinecraftClient client, String command) {
         return send(client, command, false);
     }
 
-    /** Sends one command or a ';'-separated chain only if pvpSeconds() == 0. Returns true if sent. */
     static boolean send(MinecraftClient client, String command, boolean allowDuringPvp) {
         if (client == null || client.player == null || client.getNetworkHandler() == null) {
             return false;
         }
         String raw = command == null ? "" : command.trim();
         if (raw.isEmpty()) {
-            client.player.sendMessage(Text.literal("Команда не задана: J → База… → Команды"), true);
+            client.player.sendMessage(Text.literal("Команда не задана: J → База и авто → Команды"), true);
             return false;
         }
         if (!allowDuringPvp && pvpSeconds() > 0) {
@@ -102,6 +161,19 @@ final class Travel {
             }
         }
         return sent;
+    }
+
+    private static String extractDigits(String s) {
+        if (s == null) return "";
+        Matcher m = Pattern.compile("(\\d+)").matcher(s);
+        return m.find() ? m.group(1) : "";
+    }
+
+    private static void clearPending() {
+        pendingAnarchy = "";
+        pendingCommand = "";
+        pendingDelayTicks = 0;
+        pendingExpireMs = 0L;
     }
 
     static void notifyWaiting(MinecraftClient client, String action) {

@@ -67,6 +67,7 @@ public final class ChestTracker {
     private static int timers;
     private static int noChest;
     private static Object lastWorld;
+    private static String lastWorldKey = "";
     private static long settledAt;
 
     private ChestTracker() {
@@ -116,6 +117,13 @@ public final class ChestTracker {
     private static Object anarchyWorld;
     private static String anarchyNumber;
 
+    static String currentAnarchy(MinecraftClient client) {
+        if (client == null || client.world == null) {
+            return null;
+        }
+        return anarchy(client);
+    }
+
     private static String anarchy(MinecraftClient client) {
         if (anarchyTick != ticks || anarchyWorld != client.world) {
             anarchyTick = ticks;
@@ -160,8 +168,12 @@ public final class ChestTracker {
         if (!active(client)) {
             return;
         }
-        if (client.world != lastWorld) {
+        String curWorldKey = worldKey(client);
+        if (client.world != lastWorld || (!curWorldKey.endsWith(UNKNOWN) && !curWorldKey.equals(lastWorldKey))) {
             lastWorld = client.world;
+            if (!curWorldKey.endsWith(UNKNOWN)) {
+                lastWorldKey = curWorldKey;
+            }
             settledAt = System.currentTimeMillis() + 3000;
             WARDENS.clear();
             SIGHTINGS.clear();
