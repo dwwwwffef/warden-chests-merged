@@ -178,10 +178,10 @@ final class HumanWalker {
         }
         Route.Target next = route.get(0);
         BlockPos goal = next.pos();
-        updateGoalTracking(player, goal);
+        updateGoalTracking(client.world, player, goal);
 
         double dist = player.getEyePos().distanceTo(next.centre());
-        if (dist <= 3.0) {
+        if (dist <= activeOpenStopDist) {
             releaseMoveKeys(client);
             driving = true;
             resetStuckState();
@@ -191,7 +191,8 @@ final class HumanWalker {
         List<BlockPos> path = PathFinder.path(goal);
         if (path.isEmpty()) {
             if (dist <= CLOSE_GOAL_PRIORITY_DIST) {
-                driveTowards(client, next.centre(), false, false, world, goal, true);
+                Vec3d targetVec = activeOpenTarget != null && dist > 2.2 ? activeOpenTarget : next.centre();
+                driveTowards(client, targetVec, false, false, world, goal, true);
                 return;
             }
             stop(client);
@@ -216,9 +217,10 @@ final class HumanWalker {
             notifyLocked(client);
             return false;
         }
-        updateGoalTracking(player, target);
+        updateGoalTracking(client.world, player, target);
         Vec3d center = Vec3d.ofCenter(target);
-        if (player.squaredDistanceTo(center) <= 9.0) {
+        double stopDist = MathHelper.clamp(activeOpenStopDist, 2.0, 3.6);
+        if (player.squaredDistanceTo(center) <= stopDist * stopDist) {
             stop(client);
             lookHuman(client, player, center, false, true);
             return true;
@@ -227,12 +229,14 @@ final class HumanWalker {
         if (!path.isEmpty()) {
             walkAlongPath(client, path, false, null, target, false);
         } else {
-            driveTowards(client, center, false, false, null, target, false);
+            Vec3d targetVec = activeOpenTarget != null && player.squaredDistanceTo(center) > 4.0
+                    ? activeOpenTarget : center;
+            driveTowards(client, targetVec, false, false, null, target, false);
         }
         return false;
     }
 
-    private static void updateGoalTracking(ClientPlayerEntity player, BlockPos goal) {
+    private static void updateGoalTracking(World world, ClientPlayerEntity player, BlockPos goal) {
         double distToGoal = Math.hypot(goal.getX() + 0.5 - player.getX(), goal.getZ() + 0.5 - player.getZ());
         if (trackedGoal == null || !trackedGoal.equals(goal)) {
             trackedGoal = goal;
@@ -246,6 +250,7 @@ final class HumanWalker {
             recoveryBackTicks = 0;
             segmentBlendTicks = 12;
             lastProgressAnchor = new Vec3d(player.getX(), player.getY(), player.getZ());
+            pickOpenStanceForGoal(world, player, goal);
         } else {
             if (distToGoal < bestGoalDist - 0.5) {
                 bestGoalDist = distToGoal;
@@ -259,6 +264,45 @@ final class HumanWalker {
                 }
             }
         }
+    }
+
+    private static void pickOpenStanceForGoal(World world, ClientPlayerEntity player, BlockPos goal) {
+        Vec3d center = Vec3d.ofCenter(goal);
+        HumanStyle.ChestOpenStance stance = HumanStyle.sampleChestOpenStance();
+        if (stance != null) {
+            double candDist = MathHelper.clamp(stance.dist, 1.8, 3.6);
+            Vec3d direct = new Vec3d(center.x + stance.relX, center.y, center.z + stance.relZ);
+            if (world == null || isClearStandSpot(world, direct)) {
+                activeOpenTarget = direct;
+                activeOpenStopDist = candDist;
+                return;
+            }
+            // If exact learned side is blocked by a wall at this chest, keep the learned distance on an open side
+            double baseAngle = Math.atan2(player.getZ() - center.z, player.getX() - center.x);
+            double[] offsets = {0.0, 0.55, -0.55, 1.1, -1.1};
+            for (double angOff : offsets) {
+                double ang = baseAngle + angOff;
+                Vec3d alt = new Vec3d(center.x + Math.cos(ang) * candDist, center.y, center.z + Math.sin(ang) * candDist);
+                if (isClearStandSpot(world, alt)) {
+                    activeOpenTarget = alt;
+                    activeOpenStopDist = candDist;
+                    return;
+                }
+            }
+        }
+        // Fallback: natural slight variation around the player's approach angle instead of one fixed point
+        ThreadLocalRandom rng = ThreadLocalRandom.current();
+        double randDist = 2.2 + rng.nextDouble() * 1.1;
+        double baseAngle = Math.atan2(player.getZ() - center.z, player.getX() - center.x);
+        double ang = baseAngle + (rng.nextDouble() - 0.5) * 0.9;
+        activeOpenTarget = new Vec3d(center.x + Math.cos(ang) * randDist, center.y, center.z + Math.sin(ang) * randDist);
+        activeOpenStopDist = randDist;
+    }
+
+    private static boolean isClearStandSpot(World world, Vec3d spot) {
+        BlockPos bp = BlockPos.ofFloored(spot.x, spot.y, spot.z);
+        return world.getBlockState(bp).getCollisionShape(world, bp).isEmpty()
+                && world.getBlockState(bp.up()).getCollisionShape(world, bp.up()).isEmpty();
     }
 
     private static void walkAlongPath(MinecraftClient client, List<BlockPos> path, boolean allowSprint,
@@ -696,20 +740,25 @@ final class HumanWalker {
             maxPitch *= 0.78f;
         }
 
-        // Smooth proportional target velocity (no random jumps, naturally decelerates to 0)
+        float yawGain = HumanStyle.turnYawGain();
+        float pitchGain = HumanStyle.turnPitchGain();
+        float maxYawAccel = Math.min(HumanStyle.turnMaxYawAccel(), MAX_YAW_ACCEL);
+        float maxPitchAccel = Math.min(HumanStyle.turnMaxPitchAccel(), MAX_PITCH_ACCEL);
+
+        // Smooth proportional target velocity driven by learned human turn gain (decelerates cleanly to 0)
         float targetDYaw = Math.abs(yawDiff) < 0.6f
                 ? 0.0f
-                : MathHelper.clamp(yawDiff * 0.28f, -maxYaw, maxYaw);
+                : MathHelper.clamp(yawDiff * yawGain, -maxYaw, maxYaw);
         float targetDPitch = Math.abs(pitchDiff) < 0.6f
                 ? 0.0f
-                : MathHelper.clamp(pitchDiff * 0.22f, -maxPitch, maxPitch);
+                : MathHelper.clamp(pitchDiff * pitchGain, -maxPitch, maxPitch);
 
-        // Low-pass inertia smoothing + strict acceleration clamp for calm human feel
+        // Low-pass inertia smoothing + learned acceleration clamp for natural human feel
         float dYaw = MathHelper.lerp(0.40f, lastAppliedDYaw, targetDYaw);
         float dPitch = MathHelper.lerp(0.35f, lastAppliedDPitch, targetDPitch);
 
-        dYaw = MathHelper.clamp(dYaw, lastAppliedDYaw - MAX_YAW_ACCEL, lastAppliedDYaw + MAX_YAW_ACCEL);
-        dPitch = MathHelper.clamp(dPitch, lastAppliedDPitch - MAX_PITCH_ACCEL, lastAppliedDPitch + MAX_PITCH_ACCEL);
+        dYaw = MathHelper.clamp(dYaw, lastAppliedDYaw - maxYawAccel, lastAppliedDYaw + maxYawAccel);
+        dPitch = MathHelper.clamp(dPitch, lastAppliedDPitch - maxPitchAccel, lastAppliedDPitch + maxPitchAccel);
 
         // Never overshoot past the remaining angle error
         if (Math.abs(dYaw) > Math.abs(yawDiff)) dYaw = yawDiff;
@@ -891,6 +940,8 @@ final class HumanWalker {
             segmentBlendTicks = 0;
             resetStuckState();
             trackedGoal = null;
+            activeOpenTarget = null;
+            activeOpenStopDist = 3.0;
             recoveryAttempts = 0;
         }
     }

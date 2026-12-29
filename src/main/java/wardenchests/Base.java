@@ -49,11 +49,7 @@ final class Base {
     /** The place of the base in this world, or null. */
     static BlockPos point(String world) {
         String spot = ChestConfig.get().bases.get(world);
-        if (spot == null) {
-            return null;
-        }
-        String[] xyz = spot.split(",");
-        return new BlockPos(Integer.parseInt(xyz[0]), Integer.parseInt(xyz[1]), Integer.parseInt(xyz[2]));
+        return AutoActions.parsePos(spot);
     }
 
     static boolean returning() {

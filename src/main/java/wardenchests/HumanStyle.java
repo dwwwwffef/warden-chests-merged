@@ -34,9 +34,32 @@ final class HumanStyle {
     private static final int MAX_MICRO_CORRECTIONS = 240;
     private static final int MAX_HOLDOUT_STEPS = 200;
     private static final int MIN_HOLDOUT_FOR_VALIDATION = 60;
+    private static final int MAX_CHEST_OPEN_STANCES = 180;
+    private static final int MAX_CHEST_TURN_BURSTS = 240;
+    private static final int MAX_ACCEL_DIST = 320;
+    private static final int RECENT_TURN_WINDOW = 12;
 
     static final long TARGET_CLEAN_SAMPLES = 4800L;
     static final float MIN_VALIDATION_ACCURACY = 0.90f;
+
+    static final class ChestOpenStance {
+        public float relX;
+        public float relY;
+        public float relZ;
+        public float dist;
+        public float pitch;
+
+        public ChestOpenStance() {
+        }
+
+        ChestOpenStance(float relX, float relY, float relZ, float dist, float pitch) {
+            this.relX = relX;
+            this.relY = relY;
+            this.relZ = relZ;
+            this.dist = dist;
+            this.pitch = pitch;
+        }
+    }
 
     static final class ValidationStep {
         public boolean forward;
@@ -82,6 +105,10 @@ final class HumanStyle {
         // Turn burst characteristics (quick discrete mouse flicks, NOT constant gliding)
         double turnSpeedMean = 11.5;      // degrees/tick inside a turn
         double turnSpeedSpread = 4.5;
+        double turnAccelMean = 2.8;       // learned yaw acceleration (deg/tick^2)
+        double pitchAccelMean = 1.2;      // learned pitch acceleration (deg/tick^2)
+        double turnGainMean = 0.28;       // learned proportional turn gain
+        double chestTurnSpeedMean = 7.5;  // learned yaw speed (deg/tick) when turning toward a chest
         double deadzoneYawDeg = 5.0;      // human angular slack before moving the mouse again
         double holdTicksMean = 6.5;       // ticks mouse rests almost still between adjustments
         double yawJitter = 0.35;          // subtle drift during non-still ticks
@@ -104,8 +131,15 @@ final class HumanStyle {
         // Recorded real distributions for authentic playback & p90-p95 clamping
         List<Float> yawSpeedDist = new ArrayList<>();       // |dYaw| per tick (non-zero active ticks)
         List<Float> pitchSpeedDist = new ArrayList<>();     // |dPitch| per tick (non-zero active ticks)
+        List<Float> yawAccelDist = new ArrayList<>();       // |dYaw_t - dYaw_{t-1}| during turns
+        List<Float> pitchAccelDist = new ArrayList<>();     // |dPitch_t - dPitch_{t-1}| during turns
         List<Integer> pauseLengths = new ArrayList<>();     // run lengths of still/hold ticks
         List<float[]> microCorrections = new ArrayList<>(); // opposite-sign small {dYaw, dPitch} adjustments
+
+        // Learned positions relative to chests when the player opens them manually
+        List<ChestOpenStance> chestOpenStances = new ArrayList<>();
+        // Learned turn ticks recorded right before manual chest opens {absDYaw, absDPitch}
+        List<float[]> chestTurnBursts = new ArrayList<>();
 
         // Hold-out buffer of recent clean real player steps for validation
         List<ValidationStep> holdoutSteps = new ArrayList<>();
@@ -121,15 +155,20 @@ final class HumanStyle {
     private static float cachedYawP95 = 18.0f;
     private static float cachedPitchP92 = 8.0f;
     private static float cachedPitchP95 = 9.5f;
+    private static float cachedYawAccelP85 = 3.8f;
+    private static float cachedPitchAccelP85 = 1.4f;
     private static float cachedValidationAccuracy = 0.0f;
 
     private record MotionSample(Vec3d pos, float yawDeltaAbs, float yawDeltaSigned, float pitchDelta) {
     }
 
     private static final Deque<MotionSample> WINDOW = new ArrayDeque<>();
+    private static final Deque<float[]> RECENT_TURNS = new ArrayDeque<>();
     private static Vec3d lastPos;
     private static float lastYaw;
     private static float lastPitch;
+    private static float lastDYaw;
+    private static float lastDPitch;
     private static boolean hadPrev;
     private static float prevYawSign;
     private static int ticksSinceJump;
@@ -151,12 +190,20 @@ final class HumanStyle {
         if (p.turnBursts == null) p.turnBursts = new ArrayList<>();
         if (p.yawSpeedDist == null) p.yawSpeedDist = new ArrayList<>();
         if (p.pitchSpeedDist == null) p.pitchSpeedDist = new ArrayList<>();
+        if (p.yawAccelDist == null) p.yawAccelDist = new ArrayList<>();
+        if (p.pitchAccelDist == null) p.pitchAccelDist = new ArrayList<>();
         if (p.pauseLengths == null) p.pauseLengths = new ArrayList<>();
         if (p.microCorrections == null) p.microCorrections = new ArrayList<>();
+        if (p.chestOpenStances == null) p.chestOpenStances = new ArrayList<>();
+        if (p.chestTurnBursts == null) p.chestTurnBursts = new ArrayList<>();
         if (p.holdoutSteps == null) p.holdoutSteps = new ArrayList<>();
         if (p.deadzoneYawDeg < 1.5) p.deadzoneYawDeg = 5.0;
         if (p.holdTicksMean < 2.0) p.holdTicksMean = 6.5;
         if (p.avgJumpInterval < 6.0) p.avgJumpInterval = 21.0;
+        if (p.turnAccelMean < 1.0) p.turnAccelMean = 2.8;
+        if (p.pitchAccelMean < 0.4) p.pitchAccelMean = 1.2;
+        if (p.turnGainMean < 0.12 || p.turnGainMean > 0.5) p.turnGainMean = 0.28;
+        if (p.chestTurnSpeedMean < 2.0 || p.chestTurnSpeedMean > 20.0) p.chestTurnSpeedMean = 7.5;
     }
 
     static void load() {
@@ -286,6 +333,113 @@ final class HumanStyle {
         return cachedPitchP92;
     }
 
+    /** Learned yaw acceleration limit (deg/tick^2) from player's recorded turn distribution. */
+    static float turnMaxYawAccel() {
+        recomputeStatsIfNeeded();
+        return cachedYawAccelP85;
+    }
+
+    /** Learned pitch acceleration limit (deg/tick^2) from player's recorded turn distribution. */
+    static float turnMaxPitchAccel() {
+        recomputeStatsIfNeeded();
+        return cachedPitchAccelP85;
+    }
+
+    /** Learned proportional yaw turn gain for smooth camera convergence. */
+    static float turnYawGain() {
+        ensureDefaults(profile);
+        return MathHelper.clamp((float) profile.turnGainMean, 0.16f, 0.42f);
+    }
+
+    /** Learned proportional pitch turn gain derived from learned yaw gain. */
+    static float turnPitchGain() {
+        return MathHelper.clamp(turnYawGain() * 0.78f, 0.12f, 0.34f);
+    }
+
+    /** Records player's relative stance and recent turn ticks when manually opening a chest/barrel. */
+    static void recordChestOpen(ClientPlayerEntity player, net.minecraft.util.math.BlockPos pos) {
+        if (player == null || pos == null) {
+            return;
+        }
+        ensureDefaults(profile);
+        float relX = (float) (player.getX() - (pos.getX() + 0.5));
+        float relY = (float) (player.getY() - pos.getY());
+        float relZ = (float) (player.getZ() - (pos.getZ() + 0.5));
+        float dist = (float) Math.hypot(relX, relZ);
+        if (dist < 0.6f || dist > 4.8f || Math.abs(relY) > 2.5f) {
+            return;
+        }
+        ChestOpenStance stance = new ChestOpenStance(relX, relY, relZ, dist, MathHelper.clamp(player.getPitch(), -60.0f, 60.0f));
+        if (profile.chestOpenStances.size() < MAX_CHEST_OPEN_STANCES) {
+            profile.chestOpenStances.add(stance);
+        } else {
+            profile.chestOpenStances.set(ThreadLocalRandom.current().nextInt(MAX_CHEST_OPEN_STANCES), stance);
+        }
+        // Copy recent real turn ticks leading up to opening this chest
+        for (float[] t : RECENT_TURNS) {
+            if (t[0] >= 0.4f || t[1] >= 0.4f) {
+                addRollingPair(profile.chestTurnBursts, new float[]{t[0], t[1]}, MAX_CHEST_TURN_BURSTS, 4);
+                if (t[0] >= 1.5f && t[0] <= 24.0f) {
+                    profile.chestTurnSpeedMean = lerp(profile.chestTurnSpeedMean, t[0], 0.08);
+                }
+            }
+        }
+        dirty = true;
+    }
+
+    /** Samples a learned chest-opening stance recorded from the player, or null if none yet. */
+    static ChestOpenStance sampleChestOpenStance() {
+        List<ChestOpenStance> list = profile.chestOpenStances;
+        if (list == null || list.isEmpty()) {
+            return null;
+        }
+        return list.get(ThreadLocalRandom.current().nextInt(list.size()));
+    }
+
+    /** Samples a learned yaw turn speed (deg/tick) for turning toward a chest. */
+    static float sampleChestTurnYawSpeed(float absYawError) {
+        recomputeStatsIfNeeded();
+        List<float[]> bursts = profile.chestTurnBursts;
+        ThreadLocalRandom rng = ThreadLocalRandom.current();
+        if (bursts != null && bursts.size() >= 10) {
+            float targetBand = MathHelper.clamp(absYawError * turnYawGain(), 1.5f, cachedYawP92);
+            float best = (float) profile.chestTurnSpeedMean;
+            float bestDiff = Float.MAX_VALUE;
+            for (int i = 0; i < 8; i++) {
+                float v = bursts.get(rng.nextInt(bursts.size()))[0];
+                float diff = Math.abs(v - targetBand);
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    best = v;
+                }
+            }
+            return MathHelper.clamp(best, 1.8f, cachedYawP92);
+        }
+        return sampleYawSpeed(absYawError);
+    }
+
+    /** Samples a learned pitch turn speed (deg/tick) for turning toward a chest. */
+    static float sampleChestTurnPitchSpeed(float absPitchError) {
+        recomputeStatsIfNeeded();
+        List<float[]> bursts = profile.chestTurnBursts;
+        ThreadLocalRandom rng = ThreadLocalRandom.current();
+        if (bursts != null && bursts.size() >= 10) {
+            float targetBand = MathHelper.clamp(absPitchError * turnPitchGain(), 0.6f, cachedPitchP92);
+            float best = cachedPitchP92 * 0.5f;
+            float bestDiff = Float.MAX_VALUE;
+            for (int i = 0; i < 6; i++) {
+                float v = bursts.get(rng.nextInt(bursts.size()))[1];
+                float diff = Math.abs(v - targetBand);
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    best = v;
+                }
+            }
+            return MathHelper.clamp(best, 0.8f, cachedPitchP92);
+        }
+        return samplePitchSpeed(absPitchError);
+    }
+
     /** Samples an angular turn speed (deg/tick) from the player's actual recorded distribution. */
     static float sampleYawSpeed(float absYawError) {
         recomputeStatsIfNeeded();
@@ -362,6 +516,7 @@ final class HumanStyle {
 
     static void reset() {
         profile = new Profile();
+        RECENT_TURNS.clear();
         statsDirty = true;
         cachedValidationAccuracy = 0.0f;
         dirty = true;
@@ -393,6 +548,22 @@ final class HumanStyle {
         } else {
             cachedPitchP92 = 7.5f;
             cachedPitchP95 = 9.0f;
+        }
+
+        if (profile.yawAccelDist.size() >= 20) {
+            List<Float> sorted = new ArrayList<>(profile.yawAccelDist);
+            Collections.sort(sorted);
+            cachedYawAccelP85 = MathHelper.clamp(percentile(sorted, 0.85f), 1.8f, 6.5f);
+        } else {
+            cachedYawAccelP85 = MathHelper.clamp((float) profile.turnAccelMean * 1.25f, 2.0f, 5.5f);
+        }
+
+        if (profile.pitchAccelDist.size() >= 20) {
+            List<Float> sorted = new ArrayList<>(profile.pitchAccelDist);
+            Collections.sort(sorted);
+            cachedPitchAccelP85 = MathHelper.clamp(percentile(sorted, 0.85f), 0.7f, 2.5f);
+        } else {
+            cachedPitchAccelP85 = MathHelper.clamp((float) profile.pitchAccelMean * 1.25f, 0.8f, 2.2f);
         }
 
         cachedValidationAccuracy = runValidation();
@@ -488,6 +659,8 @@ final class HumanStyle {
             lastPos = pos;
             lastYaw = yaw;
             lastPitch = pitch;
+            lastDYaw = 0.0f;
+            lastDPitch = 0.0f;
             hadPrev = true;
             return;
         }
@@ -500,10 +673,14 @@ final class HumanStyle {
         float dPitch = pitch - lastPitch;
         float dYawAbs = Math.abs(dYaw);
         float dPitchAbs = Math.abs(dPitch);
+        float prevDYaw = lastDYaw;
+        float prevDPitch = lastDPitch;
 
         lastPos = pos;
         lastYaw = yaw;
         lastPitch = pitch;
+        lastDYaw = dYaw;
+        lastDPitch = dPitch;
         int prevTicksSinceJump = ticksSinceJump;
         ticksSinceJump++;
 
@@ -511,11 +688,20 @@ final class HumanStyle {
         if (horizSpeed > 2.5 || Math.abs(dy) > 2.5 || dYawAbs > 60.0f) {
             profile.filteredJunk++;
             WINDOW.clear();
+            RECENT_TURNS.clear();
             dirty = true;
             return;
         }
 
-        // Standing still or micro-wiggling -> ignore
+        // Keep recent turn ticks even when slowing/stopping at a chest so chest-opening turns are learned
+        if (dYawAbs <= 45.0f && dPitchAbs <= 25.0f) {
+            RECENT_TURNS.addLast(new float[]{dYawAbs, dPitchAbs});
+            while (RECENT_TURNS.size() > RECENT_TURN_WINDOW) {
+                RECENT_TURNS.removeFirst();
+            }
+        }
+
+        // Standing still or micro-wiggling -> ignore for walking samples
         if (horizSpeed < 0.045) {
             profile.idleFiltered++;
             profile.filteredJunk++;
@@ -548,12 +734,22 @@ final class HumanStyle {
         profile.acceptedSamples++;
         dirty = true;
 
-        // Record actual angular velocity distributions
+        // Record actual angular velocity & acceleration distributions
         if (dYawAbs >= 0.05f && dYawAbs <= 45.0f) {
             addRollingFloat(profile.yawSpeedDist, dYawAbs, MAX_SPEED_DIST);
         }
         if (dPitchAbs >= 0.05f && dPitchAbs <= 25.0f) {
             addRollingFloat(profile.pitchSpeedDist, dPitchAbs, MAX_SPEED_DIST);
+        }
+        float yawAccel = Math.abs(dYaw - prevDYaw);
+        float pitchAccel = Math.abs(dPitch - prevDPitch);
+        if ((dYawAbs >= 1.2f || Math.abs(prevDYaw) >= 1.2f) && yawAccel >= 0.1f && yawAccel <= 15.0f) {
+            profile.turnAccelMean = lerp(profile.turnAccelMean, yawAccel, alpha);
+            addRollingFloat(profile.yawAccelDist, yawAccel, MAX_ACCEL_DIST);
+        }
+        if ((dPitchAbs >= 0.6f || Math.abs(prevDPitch) >= 0.6f) && pitchAccel >= 0.05f && pitchAccel <= 8.0f) {
+            profile.pitchAccelMean = lerp(profile.pitchAccelMean, pitchAccel, alpha);
+            addRollingFloat(profile.pitchAccelDist, pitchAccel, MAX_ACCEL_DIST);
         }
 
         if (dYawAbs < 0.35f && dPitchAbs < 0.35f) {
@@ -570,6 +766,9 @@ final class HumanStyle {
             profile.turnSpeedMean = lerp(profile.turnSpeedMean, dYawAbs, alpha);
             profile.turnSpeedSpread = lerp(profile.turnSpeedSpread,
                     Math.abs(dYawAbs - profile.turnSpeedMean), alpha);
+            // Adapt proportional gain smoothly from real turn speed relative to typical turn magnitude
+            double estGain = MathHelper.clamp(dYawAbs / Math.max(8.0, profile.turnSpeedMean * 3.0), 0.16, 0.42);
+            profile.turnGainMean = lerp(profile.turnGainMean, estGain, alpha * 0.5);
             addRollingPair(profile.turnBursts, new float[]{dYawAbs, dPitch}, MAX_TURN_BURSTS, 6);
 
             float sign = Math.signum(dYaw);
@@ -632,12 +831,10 @@ final class HumanStyle {
         }
         profile.holdoutSteps.add(step);
 
-        // Recompute percentiles & validation every 20 clean ticks
+        // Recompute percentiles & validation every 20 clean ticks (do NOT thrash every tick!)
         if (profile.acceptedSamples % 20 == 0 || profile.holdoutSteps.size() == MIN_HOLDOUT_FOR_VALIDATION) {
             statsDirty = true;
             recomputeStatsIfNeeded();
-        } else {
-            statsDirty = true;
         }
     }
 

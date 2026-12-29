@@ -139,8 +139,8 @@ final class Route {
         }
         List<Target> targets = new ArrayList<>();
         for (Map.Entry<String, String> spot : ChestConfig.get().spots.entrySet()) {
-            String[] xyz = spot.getKey().split(",");
-            BlockPos pos = new BlockPos(Integer.parseInt(xyz[0]), Integer.parseInt(xyz[1]), Integer.parseInt(xyz[2]));
+            BlockPos pos = AutoActions.parsePos(spot.getKey());
+            if (pos == null) continue;
             if (client.world.getBlockState(pos).isOf(Blocks.ENDER_CHEST)) {
                 spot.setValue("ender");
             }

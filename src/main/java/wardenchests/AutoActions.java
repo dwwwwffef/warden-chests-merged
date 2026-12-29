@@ -44,6 +44,7 @@ final class AutoActions {
     private static int chestIdx;
     private static BlockPos currentTarget;
     private static int waitTicks;
+    private static int arrivedTicks;
     private static int transferDelayTicks;
     private static int respawnDelayTicks = -1;
     private static long lastHomeTpMs;
@@ -115,6 +116,7 @@ final class AutoActions {
         phase = Phase.IDLE;
         currentTarget = null;
         waitTicks = 0;
+        arrivedTicks = 0;
         homeReason = "";
         homeTpStartPos = null;
         homeTpStartWorld = null;
@@ -246,6 +248,7 @@ final class AutoActions {
                 currentTarget = list.get(chestIdx);
                 phase = Phase.WALKING_STORAGE;
                 waitTicks = 0;
+                arrivedTicks = 0;
             }
             case WALKING_STORAGE -> {
                 if (Travel.isInPvp()) {
@@ -281,6 +284,7 @@ final class AutoActions {
                 currentTarget = list.get(chestIdx);
                 phase = Phase.WALKING_SUPPLY;
                 waitTicks = 0;
+                arrivedTicks = 0;
             }
             case WALKING_SUPPLY -> {
                 if (Travel.isInPvp()) {
@@ -376,7 +380,7 @@ final class AutoActions {
             }
             return false;
         }
-        if (waitTicks % 18 == 0) {
+        if (arrivedTicks % 18 == 0) {
             Vec3d eye = player.getEyePos();
             Vec3d center = Vec3d.ofCenter(target);
             Vec3d toChest = center.subtract(eye);
@@ -394,8 +398,8 @@ final class AutoActions {
                 }
             }
         }
-        waitTicks++;
-        if (waitTicks > 140) {
+        arrivedTicks++;
+        if (arrivedTicks > 140) {
             say(client, "Пропускаю сундук " + formatPos(target));
             return true;
         }
@@ -463,6 +467,15 @@ final class AutoActions {
 
     private static void tickConsumables(MinecraftClient client, ChestConfig cfg, ClientPlayerEntity player) {
         if (client.currentScreen != null) {
+            if (consumeState != ConsumeState.IDLE) {
+                client.options.useKey.setPressed(false);
+                if (prevSlot != -1) {
+                    player.getInventory().setSelectedSlot(prevSlot);
+                    prevSlot = -1;
+                }
+                consumeState = ConsumeState.IDLE;
+                consumeCooldown = 10;
+            }
             return;
         }
         if (consumeCooldown > 0) {
@@ -472,7 +485,7 @@ final class AutoActions {
         if (consumeState != ConsumeState.IDLE) {
             useTicks--;
             client.options.useKey.setPressed(true);
-            if (useTicks <= 0 || !player.isUsingItem()) {
+            if (useTicks <= 0 || (useTicks < 32 && !player.isUsingItem())) {
                 client.options.useKey.setPressed(false);
                 if (prevSlot != -1) {
                     player.getInventory().setSelectedSlot(prevSlot);
