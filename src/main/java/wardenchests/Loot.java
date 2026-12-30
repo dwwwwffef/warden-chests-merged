@@ -55,6 +55,7 @@ final class Loot {
     private static final Map<BlockPos, Long> BARE = new HashMap<>();
     private static final long AFTER_TIMER = 250L; // the hologram must stay gone, not just blink
     private static BlockPos turningTo;
+    private static Vec3d turningAimTarget;
     private static float lastTurnDYaw;
     private static float lastTurnDPitch;
     private static boolean modInteracting;
@@ -490,15 +491,22 @@ final class Loot {
         }
         if (best == null) {
             turningTo = null;
+            turningAimTarget = null;
             lastTurnDYaw = 0.0F;
             lastTurnDPitch = 0.0F;
             return;
         }
         BlockPos pos = bestHit.getBlockPos();
-        if (config.autoTurn && !turnTowards(player, pos, Vec3d.ofCenter(pos).subtract(eye))) {
-            return;
+        if (config.autoTurn) {
+            if (!pos.equals(turningTo) || turningAimTarget == null) {
+                turningAimTarget = HumanStyle.sampleChestAimTarget(pos);
+            }
+            if (!turnTowards(player, pos, turningAimTarget.subtract(eye))) {
+                return;
+            }
         }
         turningTo = null;
+        turningAimTarget = null;
         lastTurnDYaw = 0.0F;
         lastTurnDPitch = 0.0F;
         OPENED.put(pos, new long[] {best.readyAt, now});
@@ -564,7 +572,7 @@ final class Loot {
         lastTurnDPitch = dPitch;
         player.setYaw(player.getYaw() + dYaw);
         player.setPitch(MathHelper.clamp(player.getPitch() + dPitch, -89.0F, 89.0F));
-        return left <= 2.6;
+        return left <= HumanStyle.chestLookSlackDeg();
     }
 
     /** The three rows of the inventory above the hotbar. */

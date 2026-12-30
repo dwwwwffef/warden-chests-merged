@@ -42,21 +42,65 @@ final class HumanStyle {
     static final long TARGET_CLEAN_SAMPLES = 4800L;
     static final float MIN_VALIDATION_ACCURACY = 0.90f;
 
+    private static final int MAX_STAND_MOMENTS = 160;
+
     static final class ChestOpenStance {
         public float relX;
         public float relY;
         public float relZ;
         public float dist;
         public float pitch;
+        public float hitX = 0.5f;
+        public float hitY = 0.5f;
+        public float hitZ = 0.5f;
+        public float eyeDist;
+        public float yawErrorDeg;
+        public boolean sneaking;
+        public boolean moving;
+        public int prePauseTicks;
+        public String face;
 
         public ChestOpenStance() {
         }
 
-        ChestOpenStance(float relX, float relY, float relZ, float dist, float pitch) {
+        ChestOpenStance(float relX, float relY, float relZ, float dist, float pitch,
+                        float hitX, float hitY, float hitZ, float eyeDist,
+                        float yawErrorDeg, boolean sneaking, boolean moving,
+                        int prePauseTicks, String face) {
             this.relX = relX;
             this.relY = relY;
             this.relZ = relZ;
             this.dist = dist;
+            this.pitch = pitch;
+            this.hitX = hitX;
+            this.hitY = hitY;
+            this.hitZ = hitZ;
+            this.eyeDist = eyeDist;
+            this.yawErrorDeg = yawErrorDeg;
+            this.sneaking = sneaking;
+            this.moving = moving;
+            this.prePauseTicks = prePauseTicks;
+            this.face = face;
+        }
+    }
+
+    static final class StandMoment {
+        public String reason;
+        public int durationTicks;
+        public float chestDist;
+        public boolean sneaking;
+        public float avgDYaw;
+        public float pitch;
+
+        public StandMoment() {
+        }
+
+        StandMoment(String reason, int durationTicks, float chestDist, boolean sneaking, float avgDYaw, float pitch) {
+            this.reason = reason;
+            this.durationTicks = durationTicks;
+            this.chestDist = chestDist;
+            this.sneaking = sneaking;
+            this.avgDYaw = avgDYaw;
             this.pitch = pitch;
         }
     }
@@ -136,10 +180,19 @@ final class HumanStyle {
         List<Integer> pauseLengths = new ArrayList<>();     // run lengths of still/hold ticks
         List<float[]> microCorrections = new ArrayList<>(); // opposite-sign small {dYaw, dPitch} adjustments
 
-        // Learned positions relative to chests when the player opens them manually
+        // Learned positions & aim points relative to chests when the player opens them manually
         List<ChestOpenStance> chestOpenStances = new ArrayList<>();
         // Learned turn ticks recorded right before manual chest opens {absDYaw, absDPitch}
         List<float[]> chestTurnBursts = new ArrayList<>();
+        // Learned standing moments (where and why the player pauses)
+        List<StandMoment> standSpots = new ArrayList<>();
+        double chestStandDistMean = 2.6;
+        double chestOpenSneakRate = 0.0;
+        double chestOpenMovingRate = 0.5;
+        double chestLookSlackDeg = 3.0;
+        double chestAimX = 0.5;
+        double chestAimY = 0.5;
+        double chestAimZ = 0.5;
 
         // Hold-out buffer of recent clean real player steps for validation
         List<ValidationStep> holdoutSteps = new ArrayList<>();
@@ -169,10 +222,17 @@ final class HumanStyle {
     private static float lastPitch;
     private static float lastDYaw;
     private static float lastDPitch;
+    private static double lastHorizSpeed;
     private static boolean hadPrev;
     private static float prevYawSign;
     private static int ticksSinceJump;
     private static int stillRunTicks;
+    private static int currentStandTicks;
+    private static float standDYawSum;
+    private static float standNearestChestDist = -1.0f;
+    private static boolean standNearestHasTimer;
+    private static boolean standWasSneaking;
+    private static float standLastPitch;
 
     private HumanStyle() {
     }
@@ -196,6 +256,7 @@ final class HumanStyle {
         if (p.microCorrections == null) p.microCorrections = new ArrayList<>();
         if (p.chestOpenStances == null) p.chestOpenStances = new ArrayList<>();
         if (p.chestTurnBursts == null) p.chestTurnBursts = new ArrayList<>();
+        if (p.standSpots == null) p.standSpots = new ArrayList<>();
         if (p.holdoutSteps == null) p.holdoutSteps = new ArrayList<>();
         if (p.deadzoneYawDeg < 1.5) p.deadzoneYawDeg = 5.0;
         if (p.holdTicksMean < 2.0) p.holdTicksMean = 6.5;
@@ -204,6 +265,11 @@ final class HumanStyle {
         if (p.pitchAccelMean < 0.4) p.pitchAccelMean = 1.2;
         if (p.turnGainMean < 0.12 || p.turnGainMean > 0.5) p.turnGainMean = 0.28;
         if (p.chestTurnSpeedMean < 2.0 || p.chestTurnSpeedMean > 20.0) p.chestTurnSpeedMean = 7.5;
+        if (p.chestStandDistMean < 0.8 || p.chestStandDistMean > 5.0) p.chestStandDistMean = 2.6;
+        if (p.chestLookSlackDeg < 1.5 || p.chestLookSlackDeg > 8.0) p.chestLookSlackDeg = 3.0;
+        if (p.chestAimX < 0.1 || p.chestAimX > 0.9) p.chestAimX = 0.5;
+        if (p.chestAimY < 0.1 || p.chestAimY > 0.9) p.chestAimY = 0.5;
+        if (p.chestAimZ < 0.1 || p.chestAimZ > 0.9) p.chestAimZ = 0.5;
     }
 
     static void load() {
@@ -356,9 +422,18 @@ final class HumanStyle {
         return MathHelper.clamp(turnYawGain() * 0.78f, 0.12f, 0.34f);
     }
 
-    /** Records player's relative stance and recent turn ticks when manually opening a chest/barrel. */
-    static void recordChestOpen(ClientPlayerEntity player, net.minecraft.util.math.BlockPos pos) {
+    /**
+     * Records player's relative stance, exact aim point on the chest, face, sneak/move state,
+     * pre-open pause ticks, and recent turn ticks when manually opening a chest/barrel.
+     * Never records looting/item-taking, and skips when auto-open or auto-turn is enabled.
+     */
+    static void recordChestOpen(ClientPlayerEntity player, net.minecraft.util.math.BlockPos pos,
+                                net.minecraft.util.hit.BlockHitResult hit) {
         if (player == null || pos == null) {
+            return;
+        }
+        ChestConfig config = ChestConfig.get();
+        if (config.autoOpen || config.autoTurn) {
             return;
         }
         ensureDefaults(profile);
@@ -369,12 +444,42 @@ final class HumanStyle {
         if (dist < 0.6f || dist > 4.8f || Math.abs(relY) > 2.5f) {
             return;
         }
-        ChestOpenStance stance = new ChestOpenStance(relX, relY, relZ, dist, MathHelper.clamp(player.getPitch(), -60.0f, 60.0f));
+        Vec3d hitPos = hit != null ? hit.getPos() : Vec3d.ofCenter(pos);
+        float hitX = MathHelper.clamp((float) (hitPos.x - pos.getX()), 0.0f, 1.0f);
+        float hitY = MathHelper.clamp((float) (hitPos.y - pos.getY()), 0.0f, 1.0f);
+        float hitZ = MathHelper.clamp((float) (hitPos.z - pos.getZ()), 0.0f, 1.0f);
+        float eyeDist = (float) player.getEyePos().distanceTo(hitPos);
+        Vec3d toCenter = Vec3d.ofCenter(pos).subtract(player.getEyePos());
+        float idealYaw = (float) Math.toDegrees(Math.atan2(-toCenter.x, toCenter.z));
+        float idealPitch = (float) -Math.toDegrees(Math.atan2(toCenter.y, Math.hypot(toCenter.x, toCenter.z)));
+        float yawErr = Math.abs(MathHelper.wrapDegrees(idealYaw - player.getYaw()));
+        float pitchErr = Math.abs(idealPitch - player.getPitch());
+        float aimErr = (float) Math.hypot(yawErr, pitchErr);
+        boolean sneaking = player.isSneaking();
+        boolean moving = lastHorizSpeed >= 0.045;
+        int prePause = Math.min(200, currentStandTicks);
+        String face = hit != null ? hit.getSide().asString() : "";
+
+        ChestOpenStance stance = new ChestOpenStance(relX, relY, relZ, dist,
+                MathHelper.clamp(player.getPitch(), -60.0f, 60.0f),
+                hitX, hitY, hitZ, eyeDist, yawErr, sneaking, moving, prePause, face);
         if (profile.chestOpenStances.size() < MAX_CHEST_OPEN_STANCES) {
             profile.chestOpenStances.add(stance);
         } else {
             profile.chestOpenStances.set(ThreadLocalRandom.current().nextInt(MAX_CHEST_OPEN_STANCES), stance);
         }
+
+        double a = profile.chestOpenStances.size() < 25 ? 0.15 : 0.05;
+        profile.chestStandDistMean = lerp(profile.chestStandDistMean, MathHelper.clamp(dist, 0.8f, 4.8f), a);
+        profile.chestOpenSneakRate = lerp(profile.chestOpenSneakRate, sneaking ? 1.0 : 0.0, a);
+        profile.chestOpenMovingRate = lerp(profile.chestOpenMovingRate, moving ? 1.0 : 0.0, a);
+        profile.chestAimX = lerp(profile.chestAimX, MathHelper.clamp(hitX, 0.15f, 0.85f), a);
+        profile.chestAimY = lerp(profile.chestAimY, MathHelper.clamp(hitY, 0.15f, 0.85f), a);
+        profile.chestAimZ = lerp(profile.chestAimZ, MathHelper.clamp(hitZ, 0.15f, 0.85f), a);
+        if (aimErr >= 0.5f && aimErr <= 18.0f) {
+            profile.chestLookSlackDeg = lerp(profile.chestLookSlackDeg, MathHelper.clamp(aimErr, 2.0f, 6.0f), a);
+        }
+
         // Copy recent real turn ticks leading up to opening this chest
         for (float[] t : RECENT_TURNS) {
             if (t[0] >= 0.4f || t[1] >= 0.4f) {
@@ -394,6 +499,26 @@ final class HumanStyle {
             return null;
         }
         return list.get(ThreadLocalRandom.current().nextInt(list.size()));
+    }
+
+    /** Samples a natural aim point inside the chest block based on where the player clicks chests. */
+    static Vec3d sampleChestAimTarget(net.minecraft.util.math.BlockPos pos) {
+        ensureDefaults(profile);
+        ChestOpenStance st = sampleChestOpenStance();
+        double ox = st != null ? st.hitX : profile.chestAimX;
+        double oy = st != null ? st.hitY : profile.chestAimY;
+        double oz = st != null ? st.hitZ : profile.chestAimZ;
+        // Blend slightly with the learned average and clamp inside the block so raycasts hit reliably.
+        ox = MathHelper.clamp(ox * 0.65 + profile.chestAimX * 0.35, 0.2, 0.8);
+        oy = MathHelper.clamp(oy * 0.65 + profile.chestAimY * 0.35, 0.2, 0.8);
+        oz = MathHelper.clamp(oz * 0.65 + profile.chestAimZ * 0.35, 0.2, 0.8);
+        return new Vec3d(pos.getX() + ox, pos.getY() + oy, pos.getZ() + oz);
+    }
+
+    /** Learned natural off-center angular slack when finishing a turn toward a chest. */
+    static double chestLookSlackDeg() {
+        ensureDefaults(profile);
+        return MathHelper.clamp(profile.chestLookSlackDeg, 2.0, 6.0);
     }
 
     /** Samples a learned yaw turn speed (deg/tick) for turning toward a chest. */
@@ -860,6 +985,67 @@ final class HumanStyle {
         } else if (ThreadLocalRandom.current().nextInt(replaceChance) == 0) {
             list.set(ThreadLocalRandom.current().nextInt(max), pair);
         }
+    }
+
+    private static void trackStanding(MinecraftClient client, ClientPlayerEntity player, float dYawAbs, float pitch) {
+        if (currentStandTicks == 0) {
+            standDYawSum = 0.0f;
+            standNearestChestDist = -1.0f;
+            standNearestHasTimer = false;
+            String world = ChestTracker.worldKey(client);
+            double bestDist = 5.5;
+            for (ChestConfig.Chest chest : ChestConfig.get().chests) {
+                if (!world.equals(chest.world)) {
+                    continue;
+                }
+                double d = Math.hypot(player.getX() - (chest.x + 0.5), player.getZ() - (chest.z + 0.5));
+                if (d < bestDist && Math.abs(player.getY() - chest.y) <= 3.0) {
+                    bestDist = d;
+                    standNearestChestDist = (float) d;
+                    standNearestHasTimer = ChestTracker.hasHologram(
+                            new net.minecraft.util.math.BlockPos(chest.x, chest.y, chest.z));
+                }
+            }
+        }
+        currentStandTicks++;
+        standDYawSum += dYawAbs;
+        standWasSneaking |= player.isSneaking();
+        standLastPitch = pitch;
+        if (currentStandTicks == 600) {
+            flushStandMoment();
+        }
+    }
+
+    private static void flushStandMoment() {
+        if (currentStandTicks >= 3 && currentStandTicks <= 600) {
+            float avgDYaw = standDYawSum / currentStandTicks;
+            String reason;
+            if (standNearestChestDist >= 0.0f && standNearestHasTimer) {
+                reason = "chest_wait";
+            } else if (standNearestChestDist >= 0.0f && standNearestChestDist <= 4.5f) {
+                reason = "chest_look";
+            } else if (standWasSneaking) {
+                reason = "sneak_hold";
+            } else if (avgDYaw >= 1.0f) {
+                reason = "look_around";
+            } else {
+                reason = "brief_pause";
+            }
+            ensureDefaults(profile);
+            StandMoment m = new StandMoment(reason, currentStandTicks, standNearestChestDist,
+                    standWasSneaking, avgDYaw, MathHelper.clamp(standLastPitch, -60.0f, 60.0f));
+            if (profile.standSpots.size() < MAX_STAND_MOMENTS) {
+                profile.standSpots.add(m);
+            } else {
+                profile.standSpots.set(ThreadLocalRandom.current().nextInt(MAX_STAND_MOMENTS), m);
+            }
+            dirty = true;
+        }
+        currentStandTicks = 0;
+        standDYawSum = 0.0f;
+        standNearestChestDist = -1.0f;
+        standNearestHasTimer = false;
+        standWasSneaking = false;
     }
 
     private static double lerp(double current, double target, double alpha) {
