@@ -87,6 +87,7 @@ public final class ChestConfig {
 
     // --- Trails & Favorite Routes ---
     public boolean trails = true;
+    public int trailsEpoch = 0;
     public List<FavoriteRoute> favoriteRoutes = new ArrayList<>();
     public int activeFavoriteRoute = -1; // -1 = dynamic optimal route
 

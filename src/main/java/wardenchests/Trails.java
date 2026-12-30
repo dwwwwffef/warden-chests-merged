@@ -20,6 +20,7 @@ import net.minecraft.util.math.BlockPos;
 final class Trails {
     private static final Gson GSON = new Gson();
     private static final int MOST_PLACES = 30_000;
+    private static final int TRAILS_EPOCH = 1;
 
     /** One step taken before. */
     static final class Step {
@@ -44,6 +45,17 @@ final class Trails {
     }
 
     static void load() {
+        ChestConfig config = ChestConfig.get();
+        if (config.trailsEpoch < TRAILS_EPOCH) {
+            if (Files.exists(file())) {
+                ConfigMigration.backup(file());
+            }
+            config.trailsEpoch = TRAILS_EPOCH;
+            ChestConfig.save();
+            clear();
+            System.out.println("[warden_chests] Old trails cleared (walking style preserved)");
+            return;
+        }
         try {
             if (Files.exists(file())) {
                 Map<String, Map<String, Map<String, Step>>> loaded = GSON.fromJson(
