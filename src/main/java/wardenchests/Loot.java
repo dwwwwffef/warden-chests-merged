@@ -80,8 +80,9 @@ final class Loot {
                     usedPos = pos;
                     usedInZone = ChestTracker.inZone(pos.getX(), pos.getY(), pos.getZ());
                     if (!modInteracting && !HumanWalker.isDriving() && !AutoActions.isBusy()
+                            && !ChestConfig.get().autoOpen && !ChestConfig.get().autoTurn
                             && player instanceof ClientPlayerEntity cp) {
-                        HumanStyle.recordChestOpen(cp, pos);
+                        HumanStyle.recordChestOpen(cp, pos, hit);
                     }
                 }
             }
