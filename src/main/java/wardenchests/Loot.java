@@ -109,9 +109,10 @@ final class Loot {
             }
             int x = Math.max(2, width / 2 - 88 - 98);
             int y = Math.max(2, height / 2 - 70);
-            Screens.getButtons(screen).add(ButtonWidget.builder(Text.literal("Запомнить всё"),
+            boolean bl = ChestConfig.get().lootBlacklistMode;
+            Screens.getButtons(screen).add(ButtonWidget.builder(Text.literal(bl ? "Всё в ЧС" : "Запомнить всё"),
                     b -> rememberChest(client, chest.getScreenHandler())).dimensions(x, y, 94, 20).build());
-            Screens.getButtons(screen).add(ButtonWidget.builder(Text.literal("Из руки"),
+            Screens.getButtons(screen).add(ButtonWidget.builder(Text.literal(bl ? "В ЧС из руки" : "Из руки"),
                     b -> rememberHand(client)).dimensions(x, y + 24, 94, 20).build());
             Screens.getButtons(screen).add(ButtonWidget.builder(autoLabel(), b -> {
                 ChestConfig.get().autoLoot = !ChestConfig.get().autoLoot;
@@ -328,7 +329,9 @@ final class Loot {
         if (stack.isEmpty()) {
             return false;
         }
-        return ChestConfig.get().valuables.put(key(stack), stack.getName().getString()) == null;
+        ChestConfig config = ChestConfig.get();
+        Map<String, String> target = config.lootBlacklistMode ? config.blacklist : config.valuables;
+        return target.put(key(stack), stack.getName().getString()) == null;
     }
 
     private static void say(MinecraftClient client, String text) {
@@ -346,7 +349,7 @@ final class Loot {
         }
         ChestConfig.save();
         TRIES.clear();
-        say(client, "Запомнено новых вещей: " + added);
+        say(client, (ChestConfig.get().lootBlacklistMode ? "В ЧС добавлено: " : "Запомнено новых вещей: ") + added);
     }
 
     static void rememberHand(MinecraftClient client) {
@@ -358,7 +361,7 @@ final class Loot {
         remember(stack);
         ChestConfig.save();
         TRIES.clear();
-        say(client, "Запомнено: " + stack.getName().getString());
+        say(client, (ChestConfig.get().lootBlacklistMode ? "В ЧС: " : "Запомнено: ") + stack.getName().getString());
     }
 
     private static void tick(MinecraftClient client) {
@@ -390,8 +393,11 @@ final class Loot {
             }
             // Supplies are kept even if they are also on the list of valuables.
             boolean wrongSide = storage ? !mine || !main(slot) || Base.isPotion(stack) || Base.isFood(stack) : mine;
-            if (wrongSide || stack.isEmpty() || !(storage ? config.valuables.containsKey(key(stack)) || LootRules.listed(stack) : wanted(stack))
-                    || TRIES.getOrDefault(slot.id, 0) >= 3) {
+            boolean match = storage
+                    ? (config.lootBlacklistMode ? wanted(stack) && Route.keyKind(stack) == 0
+                            : config.valuables.containsKey(key(stack)) || LootRules.listed(stack))
+                    : wanted(stack);
+            if (wrongSide || stack.isEmpty() || !match || TRIES.getOrDefault(slot.id, 0) >= 3) {
                 continue;
             }
             TRIES.merge(slot.id, 1, Integer::sum);
@@ -422,10 +428,9 @@ final class Loot {
         }
     }
 
-    /** What gets taken out of a chest: the remembered valuables, and keys always. */
+    /** What gets taken out of a chest: delegated to LootRules (blacklist or whitelist mode, keys always). */
     private static boolean wanted(ItemStack stack) {
-        return ChestConfig.get().valuables.containsKey(key(stack)) || Route.keyKind(stack) != 0
-                || LootRules.wanted(stack);
+        return LootRules.wanted(stack);
     }
 
     /**

@@ -11,7 +11,7 @@ import net.minecraft.registry.Registries;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 
-/** Ancient City / sculk list of valuable items and auto-loot settings. */
+/** Ancient City / sculk list of loot rules (blacklist or whitelist mode) and auto-loot settings. */
 public final class LootScreen extends Screen {
     private static final int ROW = 22;
     private final Screen parent;
@@ -19,16 +19,21 @@ public final class LootScreen extends Screen {
     private int page;
 
     public LootScreen(Screen parent) {
-        super(Text.literal("Ценные вещи"));
+        super(Text.literal("Лут и фильтры"));
         this.parent = parent;
     }
 
+    private static Map<String, String> activeMap() {
+        ChestConfig c = ChestConfig.get();
+        return c.lootBlacklistMode ? c.blacklist : c.valuables;
+    }
+
     private List<Map.Entry<String, String>> items() {
-        return new ArrayList<>(ChestConfig.get().valuables.entrySet());
+        return new ArrayList<>(activeMap().entrySet());
     }
 
     private int perPage() {
-        return Math.max(1, (height - 120) / ROW);
+        return Math.max(1, (height - 144) / ROW);
     }
 
     private int pages() {
@@ -76,12 +81,27 @@ public final class LootScreen extends Screen {
         }).setToggledOn(c.autoTurn);
         addDrawableChild(turnRef[0]);
 
+        addDrawableChild(new UiTheme.SculkButton(left, 80, 146, 20, modeLabel(), null,
+                c.lootBlacklistMode ? UiTheme.DANGER : UiTheme.EMERALD, () -> {
+                    c.lootBlacklistMode = !c.lootBlacklistMode;
+                    page = 0;
+                    clearAndInit();
+                }).setToggledOn(c.lootBlacklistMode));
+
+        final UiTheme.SculkButton[] junkRef = new UiTheme.SculkButton[1];
+        junkRef[0] = new UiTheme.SculkButton(left + 148, 80, 132, 20, junkLabel(), null, UiTheme.AMBER, () -> {
+            c.filterJunk = !c.filterJunk;
+            junkRef[0].setToggledOn(c.filterJunk);
+            junkRef[0].setMessage(junkLabel());
+        }).setToggledOn(c.filterJunk);
+        addDrawableChild(junkRef[0]);
+
         List<Map.Entry<String, String>> items = items();
         for (int i = 0; i < perPage() && page * perPage() + i < items.size(); i++) {
             String key = items.get(page * perPage() + i).getKey();
-            addDrawableChild(new UiTheme.SculkButton(left + 222, 82 + i * ROW, 58, 19,
+            addDrawableChild(new UiTheme.SculkButton(left + 222, 106 + i * ROW, 58, 19,
                     Text.literal("Убрать"), null, UiTheme.DANGER, () -> {
-                        c.valuables.remove(key);
+                        activeMap().remove(key);
                         clearAndInit();
                     }));
         }
@@ -94,15 +114,24 @@ public final class LootScreen extends Screen {
             page = Math.min(pages() - 1, page + 1);
             clearAndInit();
         });
-        button("Из руки", left + 66, y, 70, UiTheme.EMERALD, () -> {
-            Loot.rememberHand(client);
-            clearAndInit();
-        });
+        button(c.lootBlacklistMode ? "В ЧС из руки" : "Из руки", left + 66, y, 70,
+                c.lootBlacklistMode ? UiTheme.DANGER : UiTheme.EMERALD, () -> {
+                    Loot.rememberHand(client);
+                    clearAndInit();
+                });
         button("Очистить", left + 138, y, 80, UiTheme.DANGER, () -> {
-            c.valuables.clear();
+            activeMap().clear();
             clearAndInit();
         });
         button("Назад", left + 222, y, 58, UiTheme.EMERALD, this::close);
+    }
+
+    private static Text modeLabel() {
+        return Text.literal(ChestConfig.get().lootBlacklistMode ? "Режим: Чёрный список" : "Режим: Белый список");
+    }
+
+    private static Text junkLabel() {
+        return Text.literal("Фильтр мусора: " + (ChestConfig.get().filterJunk ? "да" : "нет"));
     }
 
     private static Text openLabel() {
@@ -149,17 +178,21 @@ public final class LootScreen extends Screen {
         UiTheme.pushPanelAnim(context, width / 2.0f, height / 2.0f, UiTheme.openProgress(openedAt));
         UiTheme.panel(context, left - 8, 4, 296, height - 8);
         List<Map.Entry<String, String>> items = items();
+        boolean bl = ChestConfig.get().lootBlacklistMode;
         UiTheme.headerBar(context, textRenderer, left - 8, 4, 296, 24,
-                "Ценные вещи: " + items.size(), (page + 1) + "/" + pages());
+                (bl ? "Чёрный список: " : "Ценные вещи: ") + items.size(), (page + 1) + "/" + pages());
         if (items.isEmpty()) {
             context.drawCenteredTextWithShadow(textRenderer,
-                    Text.literal("Пусто: открой сундук и нажми «Запомнить всё»"), width / 2, 96, UiTheme.MUTED);
+                    Text.literal(bl ? "Пусто: берётся всё, кроме мусора (стрелы, яйца)"
+                            : "Пусто: открой сундук и нажми «Запомнить всё»"),
+                    width / 2, 120, UiTheme.MUTED);
         }
         for (int i = 0; i < perPage() && page * perPage() + i < items.size(); i++) {
             Map.Entry<String, String> item = items.get(page * perPage() + i);
-            int top = 82 + i * ROW;
-            UiTheme.card(context, left, top, 218, 19, UiTheme.ACCENT);
-            Identifier id = Identifier.tryParse(item.getKey().substring(0, item.getKey().indexOf('|')));
+            int top = 106 + i * ROW;
+            UiTheme.card(context, left, top, 218, 19, bl ? UiTheme.DANGER : UiTheme.ACCENT);
+            int sep = item.getKey().indexOf('|');
+            Identifier id = sep > 0 ? Identifier.tryParse(item.getKey().substring(0, sep)) : null;
             if (id != null) {
                 context.drawItem(new ItemStack(Registries.ITEM.get(id)), left + 3, top + 1);
             }

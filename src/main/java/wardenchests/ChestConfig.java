@@ -54,6 +54,12 @@ public final class ChestConfig {
     public boolean lootAllValuable = false;
     /** For tests: take modded items and items with a custom model. */
     public boolean lootUnknownItems = false;
+    /** When true, loot works as a blacklist (take everything except blacklisted/junk items). */
+    public boolean lootBlacklistMode = true;
+    /** Automatically skip obvious junk such as arrows, spawn eggs, and plain trash. */
+    public boolean filterJunk = true;
+    /** Blacklisted loot: "namespace:item", "namespace:*", "#namespace:tag" or "class:ClassName". */
+    public List<String> blacklistIds = new ArrayList<>();
     public List<Chest> chests = new ArrayList<>();
     public Set<String> trialSpots = new HashSet<>();
     public Map<String, String> spots = new HashMap<>();
@@ -64,6 +70,7 @@ public final class ChestConfig {
     public int lootDelayMs = 200;
     public boolean autoClose = false;
     public Map<String, String> valuables = new LinkedHashMap<>();
+    public Map<String, String> blacklist = new LinkedHashMap<>();
     public Set<String> storages = new HashSet<>();
     public boolean autoOpen = false;
     public boolean autoTurn = false;
@@ -197,12 +204,14 @@ public final class ChestConfig {
 
     private static void ensureDefaults(ChestConfig c) {
         if (c.extraLootIds == null) c.extraLootIds = new ArrayList<>();
+        if (c.blacklistIds == null) c.blacklistIds = new ArrayList<>();
         if (c.anarchyServers == null) c.anarchyServers = new HashSet<>();
         if (c.chests == null) c.chests = new ArrayList<>();
         if (c.trialSpots == null) c.trialSpots = new HashSet<>();
         if (c.spots == null) c.spots = new HashMap<>();
         if (c.loadRange == null) c.loadRange = new HashMap<>();
         if (c.valuables == null) c.valuables = new LinkedHashMap<>();
+        if (c.blacklist == null) c.blacklist = new LinkedHashMap<>();
         if (c.storages == null) c.storages = new HashSet<>();
         if (c.supplies == null) c.supplies = new HashSet<>();
         if (c.bases == null) c.bases = new HashMap<>();
