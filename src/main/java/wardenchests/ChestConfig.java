@@ -13,7 +13,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
 import net.fabricmc.loader.api.FabricLoader;
 
 public final class ChestConfig {
@@ -43,11 +42,18 @@ public final class ChestConfig {
     public boolean zone = true;
     public int x1 = -2100;
     public int x2 = -1900;
-    public int y1 = -60;
+    public int y1 = -64;
     public int y2 = 0;
     public int z1 = -2100;
     public int z2 = -1900;
     public boolean debug = false;
+    public int schema = 0;
+    /** Extra loot: "namespace:item", "namespace:*" or "#namespace:tag". */
+    public List<String> extraLootIds = new ArrayList<>();
+    /** For tests: take anything rare, enchanted or specially named. */
+    public boolean lootAllValuable = false;
+    /** For tests: take modded items and items with a custom model. */
+    public boolean lootUnknownItems = false;
     public List<Chest> chests = new ArrayList<>();
     public Set<String> trialSpots = new HashSet<>();
     public Map<String, String> spots = new HashMap<>();
@@ -152,38 +158,45 @@ public final class ChestConfig {
         return FabricLoader.getInstance().getConfigDir().resolve("warden_chests.json");
     }
 
+    /** Set when the old file could not be backed up: then it is never overwritten. */
+    private static boolean readOnly;
+
     public static void load() {
-        try {
-            if (Files.exists(file())) {
-                ChestConfig loaded = GSON.fromJson(Files.readString(file(), StandardCharsets.UTF_8), ChestConfig.class);
-                if (loaded != null) {
-                    instance = loaded;
-                    ensureDefaults(instance);
-                    loaded.trialSpots = loaded.trialSpots.stream()
-                            .map(s -> s.substring(s.lastIndexOf('@') + 1))
-                            .collect(Collectors.toCollection(HashSet::new));
-                    for (Chest chest : loaded.chests) {
-                        if (chest.trial) {
-                            loaded.trialSpots.add(spot(chest.x, chest.y, chest.z));
-                        }
-                    }
-                    for (Chest chest : loaded.chests) {
-                        chest.trial |= loaded.trialSpots.contains(spot(chest.x, chest.y, chest.z));
-                        loaded.spots.put(spot(chest.x, chest.y, chest.z), kindName(chest));
-                    }
-                    for (String place : loaded.trialSpots) {
-                        loaded.spots.putIfAbsent(place, "trial");
-                    }
-                }
-            }
-        } catch (IOException | RuntimeException e) {
-            System.err.println("[warden_chests] Cannot read config: " + e);
+        boolean existed = Files.exists(file());
+        if (existed) {
+            instance = ConfigMigration.read(GSON, file());
         }
+        ensureDefaults(instance);
         instance.migrateFromWardenAuto();
+        ConfigMigration.normalize(instance);
+        boolean upgrade = existed && instance.schema < ConfigMigration.SCHEMA;
+        // The old default cut off the bottom four layers of the world.
+        if (upgrade && instance.y1 == -60) {
+            instance.y1 = -64;
+            System.out.println("[warden_chests] Zone bottom moved from -60 to -64");
+        }
+        instance.schema = ConfigMigration.SCHEMA;
+        for (Chest chest : instance.chests) {
+            if (chest.trial) {
+                instance.trialSpots.add(spot(chest.x, chest.y, chest.z));
+            }
+        }
+        for (Chest chest : instance.chests) {
+            chest.trial |= instance.trialSpots.contains(spot(chest.x, chest.y, chest.z));
+            instance.spots.put(spot(chest.x, chest.y, chest.z), kindName(chest));
+        }
+        for (String place : instance.trialSpots) {
+            instance.spots.putIfAbsent(place, "trial");
+        }
         instance.addBuiltInSpots();
+        if (existed && (upgrade || ConfigMigration.changed() || ConfigMigration.troubled())) {
+            readOnly = !ConfigMigration.backup(file());
+            save();
+        }
     }
 
     private static void ensureDefaults(ChestConfig c) {
+        if (c.extraLootIds == null) c.extraLootIds = new ArrayList<>();
         if (c.anarchyServers == null) c.anarchyServers = new HashSet<>();
         if (c.chests == null) c.chests = new ArrayList<>();
         if (c.trialSpots == null) c.trialSpots = new HashSet<>();
@@ -259,6 +272,9 @@ public final class ChestConfig {
     private static long written;
 
     public static void save() {
+        if (readOnly) {
+            return;
+        }
         String json = GSON.toJson(instance);
         long number = ++saves;
         new Thread(() -> {

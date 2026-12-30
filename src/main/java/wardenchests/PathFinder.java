@@ -349,6 +349,9 @@ final class PathFinder {
     }
 
     private static double readFloor(World world, BlockPos pos) {
+        if (!WorldBounds.contains(world, pos.getY())) {
+            return Double.NaN;
+        }
         BlockState state = world.getBlockState(pos);
         BlockState under = world.getBlockState(pos.down());
         if (state.getFluidState().isIn(FluidTags.LAVA) || under.getFluidState().isIn(FluidTags.LAVA)) {

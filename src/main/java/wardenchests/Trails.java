@@ -50,11 +50,16 @@ final class Trails {
                         Files.readString(file(), StandardCharsets.UTF_8),
                         new TypeToken<Map<String, Map<String, Map<String, Step>>>>() { }.getType());
                 if (loaded != null) {
-                    all = loaded;
+                    all = new HashMap<>();
+                    loaded.forEach((scope, places) -> all
+                            .computeIfAbsent("city".equals(scope) ? scope : WorldKeys.canonical(scope),
+                                    s -> new HashMap<>())
+                            .putAll(places));
                 }
             }
         } catch (IOException | RuntimeException e) {
             System.err.println("[warden_chests] Cannot read trails: " + e);
+            ConfigMigration.backup(file());
         }
     }
 
@@ -79,11 +84,6 @@ final class Trails {
 
     private static String name(BlockPos pos) {
         return ChestConfig.spot(pos.getX(), pos.getY(), pos.getZ());
-    }
-
-    private static BlockPos pos(String name) {
-        String[] xyz = name.split(",");
-        return new BlockPos(Integer.parseInt(xyz[0]), Integer.parseInt(xyz[1]), Integer.parseInt(xyz[2]));
     }
 
     /** The city is the same on every anarchy; everywhere else is kept apart. */
@@ -143,7 +143,12 @@ final class Trails {
         Map<String, Map<String, Step>> places = all.get(scope(client, at));
         Map<String, Step> steps = places == null ? null : places.get(name(at));
         if (steps != null) {
-            steps.forEach((to, step) -> result.put(pos(to), step));
+            steps.forEach((to, step) -> {
+                BlockPos next = AutoActions.parsePos(to);
+                if (next != null) {
+                    result.put(next, step);
+                }
+            });
         }
         return result;
     }

@@ -101,7 +101,8 @@ public final class ChestTracker {
 
     /** Identifies the server, dimension and anarchy, so chests of different worlds never mix. */
     public static String worldKey(MinecraftClient client) {
-        String server = client.getCurrentServerEntry() == null ? "local" : client.getCurrentServerEntry().address;
+        String server = client.getCurrentServerEntry() == null ? "local"
+                : WorldKeys.server(client.getCurrentServerEntry().address);
         String key = server + "|" + client.world.getRegistryKey().getValue();
         String anarchy = anarchy(client);
         if (anarchy != null) {
@@ -189,6 +190,9 @@ public final class ChestTracker {
         }
         ChestConfig config = ChestConfig.get();
         String world = worldKey(client);
+        if (!world.endsWith(UNKNOWN)) {
+            ConfigMigration.checkHeights(config, client.world, world);
+        }
         if (ticks % 5 == 0 && !world.endsWith(UNKNOWN)) {
             scan(client, world);
             // A remembered chest that is no longer there (checked only from close by) is dropped.
@@ -554,6 +558,9 @@ public final class ChestTracker {
 
     static boolean inZone(int x, int y, int z) {
         ChestConfig config = ChestConfig.get();
+        if (!WorldBounds.contains(MinecraftClient.getInstance().world, y)) {
+            return false;
+        }
         return !config.zone || (between(x, config.x1, config.x2, 0)
                 && between(y, config.y1, config.y2, 0) && between(z, config.z1, config.z2, 0));
     }
@@ -810,6 +817,11 @@ public final class ChestTracker {
                 unlocked ? UiTheme.EMERALD : UiTheme.ACCENT, UiTheme.PANEL_BG, UiTheme.TEX_ICON_TRAINING) + 4;
         if (AutoActions.isBusy()) {
             UiTheme.badge(context, font, x, y, AutoActions.statusText(), UiTheme.AMBER, UiTheme.PANEL_BG,
+                    UiTheme.TEX_ICON_SETTINGS);
+        }
+        String migration = ConfigMigration.status();
+        if (!migration.isEmpty()) {
+            UiTheme.badge(context, font, 6, 26, migration, UiTheme.AMBER, UiTheme.PANEL_BG,
                     UiTheme.TEX_ICON_SETTINGS);
         }
         String notice = HumanWalker.lockedNoticeText();

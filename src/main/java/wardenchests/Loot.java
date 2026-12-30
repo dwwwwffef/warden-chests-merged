@@ -390,7 +390,7 @@ final class Loot {
             }
             // Supplies are kept even if they are also on the list of valuables.
             boolean wrongSide = storage ? !mine || !main(slot) || Base.isPotion(stack) || Base.isFood(stack) : mine;
-            if (wrongSide || stack.isEmpty() || !(storage ? config.valuables.containsKey(key(stack)) : wanted(stack))
+            if (wrongSide || stack.isEmpty() || !(storage ? config.valuables.containsKey(key(stack)) || LootRules.listed(stack) : wanted(stack))
                     || TRIES.getOrDefault(slot.id, 0) >= 3) {
                 continue;
             }
@@ -417,14 +417,15 @@ final class Loot {
                         && !s.getStack().isEmpty() && wanted(s.getStack()));
         // A chest the mod opened is also left when nothing more can be taken (a full inventory).
         boolean stuck = windowByMod && now - Math.max(taken, opened) >= 2000;
-        if (stuck || done && (windowByMod || config.autoClose && !config.valuables.isEmpty())) {
+        if (stuck || done && (windowByMod || config.autoClose && (!config.valuables.isEmpty() || LootRules.active()))) {
             client.player.closeHandledScreen();
         }
     }
 
     /** What gets taken out of a chest: the remembered valuables, and keys always. */
     private static boolean wanted(ItemStack stack) {
-        return ChestConfig.get().valuables.containsKey(key(stack)) || Route.keyKind(stack) != 0;
+        return ChestConfig.get().valuables.containsKey(key(stack)) || Route.keyKind(stack) != 0
+                || LootRules.wanted(stack);
     }
 
     /**
