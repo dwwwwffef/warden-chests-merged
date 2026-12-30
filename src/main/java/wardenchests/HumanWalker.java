@@ -55,6 +55,7 @@ final class HumanWalker {
     private static int burstTicksLeft;
     private static int restTicksLeft;
     private static float glanceOffsetYaw;
+    private static final Flick FLICK = new Flick();
     private static int glanceTicksLeft;
     private static float lastAppliedDYaw;
     private static float lastAppliedDPitch;
@@ -710,6 +711,7 @@ final class HumanWalker {
 
         // Never fight Loot's auto-turn controller in the same tick
         if (Loot.isTurning()) {
+            FLICK.reset();
             hasCommandedAngles = false;
             lastAppliedDYaw *= 0.4f;
             lastAppliedDPitch *= 0.4f;
@@ -722,6 +724,7 @@ final class HumanWalker {
             float extPitch = Math.abs(player.getPitch() - lastCommandedPitch);
             if (extYaw > MANUAL_STEER_THRESHOLD || extPitch > MANUAL_STEER_THRESHOLD) {
                 manualSteerCooldownTicks = 8;
+                FLICK.reset();
                 lastAppliedDYaw *= 0.25f;
                 lastAppliedDPitch *= 0.25f;
                 Vec3d eyeNow = player.getEyePos();
@@ -828,6 +831,10 @@ final class HumanWalker {
 
         dYaw = MathHelper.clamp(dYaw, -maxYaw, maxYaw);
         dPitch = MathHelper.clamp(dPitch, -maxPitch, maxPitch);
+
+        // Big turns replay the player's own flick instead of the smooth glide
+        float flick = FLICK.step(effectiveYawDiff);
+        if (!Float.isNaN(flick)) dYaw = flick;
 
         // Quantize to player's real Minecraft mouse sensitivity GCD
         float gcd = mouseGcd(client);

@@ -171,6 +171,7 @@ final class HumanStyle {
         List<float[]> straightDrifts = new ArrayList<>(); // {dYaw, dPitch}
         // Recorded turn-burst profiles (first 2-3 ticks ratio & speed)
         List<float[]> turnBursts = new ArrayList<>();     // {absYaw, dPitch}
+        List<float[]> flicks = new ArrayList<>();         // whole flicks: |dYaw| of every tick
 
         // Recorded real distributions for authentic playback & p90-p95 clamping
         List<Float> yawSpeedDist = new ArrayList<>();       // |dYaw| per tick (non-zero active ticks)
@@ -248,6 +249,7 @@ final class HumanStyle {
     private static void ensureDefaults(Profile p) {
         if (p.straightDrifts == null) p.straightDrifts = new ArrayList<>();
         if (p.turnBursts == null) p.turnBursts = new ArrayList<>();
+        if (p.flicks == null) p.flicks = new ArrayList<>();
         if (p.yawSpeedDist == null) p.yawSpeedDist = new ArrayList<>();
         if (p.pitchSpeedDist == null) p.pitchSpeedDist = new ArrayList<>();
         if (p.yawAccelDist == null) p.yawAccelDist = new ArrayList<>();
@@ -397,6 +399,41 @@ final class HumanStyle {
     static float pitchMaxPerTick() {
         recomputeStatsIfNeeded();
         return cachedPitchP92;
+    }
+
+    private static final List<Float> CURRENT_FLICK = new ArrayList<>();
+    private static float currentFlickSign;
+
+    static List<float[]> flicks() {
+        ensureDefaults(profile);
+        return profile.flicks;
+    }
+
+    /** Collects consecutive same-direction turn ticks into one flick. */
+    private static void recordFlick(float dYaw) {
+        float abs = Math.abs(dYaw);
+        boolean turning = abs >= 1.5f && abs <= 60.0f;
+        if (!CURRENT_FLICK.isEmpty() && (!turning || Math.signum(dYaw) != currentFlickSign)) {
+            finishFlick();
+        }
+        if (turning) {
+            currentFlickSign = Math.signum(dYaw);
+            CURRENT_FLICK.add(abs);
+        }
+    }
+
+    private static void finishFlick() {
+        float sum = 0.0f;
+        for (float v : CURRENT_FLICK) sum += v;
+        // Long runs are steady tracking, not flicks
+        if (sum >= Flick.MIN_ANGLE && sum <= 180.0f && CURRENT_FLICK.size() <= 8) {
+            float[] f = new float[CURRENT_FLICK.size()];
+            for (int i = 0; i < f.length; i++) f[i] = CURRENT_FLICK.get(i);
+            profile.flicks.add(f);
+            while (profile.flicks.size() > 250) profile.flicks.remove(0);
+            dirty = true;
+        }
+        CURRENT_FLICK.clear();
     }
 
     /** Learned yaw acceleration limit (deg/tick^2) from player's recorded turn distribution. */
@@ -773,11 +810,13 @@ final class HumanStyle {
                 || player.hasVehicle() || player.isGliding() || player.getAbilities().flying) {
             hadPrev = false;
             WINDOW.clear();
+            CURRENT_FLICK.clear();
             return;
         }
         if (HumanWalker.isDriving() || Loot.isTurning() || AutoActions.isBusy()) {
             hadPrev = false;
             WINDOW.clear();
+            CURRENT_FLICK.clear();
             return;
         }
 
@@ -813,6 +852,9 @@ final class HumanStyle {
         lastDPitch = dPitch;
         int prevTicksSinceJump = ticksSinceJump;
         ticksSinceJump++;
+
+        // Standing turns count too, so record before the walking filters
+        if (horizSpeed <= 2.5) recordFlick(dYaw);
 
         // Ignore teleports / knockback spikes / extreme flicks
         if (horizSpeed > 2.5 || Math.abs(dy) > 2.5 || dYawAbs > 60.0f) {

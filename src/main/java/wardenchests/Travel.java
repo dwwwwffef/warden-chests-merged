@@ -70,12 +70,13 @@ final class Travel {
             clearPending();
             return;
         }
-        if (!player.isAlive()) {
+        if (!player.isAlive() || client.currentScreen instanceof net.minecraft.client.gui.screen.DeathScreen) {
             if (wasAlive) {
                 wasAlive = false;
                 if (until > System.currentTimeMillis()) {
                     diedInPvp = true;
                 }
+                until = 0; // death ends PvP mode
             }
             tpDelayUntilMs = 0;
             tpSentPos = null;
@@ -88,7 +89,7 @@ final class Travel {
             wasAlive = true;
             if (diedInPvp) {
                 // Server requires a 10s wait after dying in combat before any teleport
-                until = Math.max(until, System.currentTimeMillis() + 10_000L);
+                tpDelayUntilMs = System.currentTimeMillis() + 10_000L;
                 diedInPvp = false;
             }
         }

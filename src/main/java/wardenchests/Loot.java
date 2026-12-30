@@ -521,6 +521,8 @@ final class Loot {
         usedByMod = true; // after the call: using a block marks it as the player's
     }
 
+    private static final Flick FLICK = new Flick();
+
     /** True while Loot auto-turn is actively rotating the camera toward a chest. */
     static boolean isTurning() {
         return turningTo != null;
@@ -530,6 +532,7 @@ final class Loot {
     private static boolean turnTowards(ClientPlayerEntity player, BlockPos pos, Vec3d to) {
         if (!pos.equals(turningTo)) {
             turningTo = pos;
+            FLICK.reset();
             lastTurnDYaw = 0.0F;
             lastTurnDPitch = 0.0F;
         }
@@ -558,6 +561,9 @@ final class Loot {
         if (Math.abs(dPitch) > Math.abs(dp)) dPitch = dp;
         dYaw = MathHelper.clamp(dYaw, -HumanStyle.yawMaxPerTick(), HumanStyle.yawMaxPerTick());
         dPitch = MathHelper.clamp(dPitch, -HumanStyle.pitchMaxPerTick(), HumanStyle.pitchMaxPerTick());
+
+        float flick = FLICK.step(dy);
+        if (!Float.isNaN(flick)) dYaw = flick;
 
         MinecraftClient client = MinecraftClient.getInstance();
         if (client != null) {
