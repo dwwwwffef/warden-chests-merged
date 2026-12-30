@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "mine_boost",
+  "version": "1.0.0",
+  "name": "Mine Boost",
+  "description": "FPS на автошахте: скрывает игроков, дроп и частицы. Меню на клавишу O.",
+  "license": "All-Rights-Reserved",
+  "environment": "client",
+  "entrypoints": { "client": [ "mineboost.MineBoost" ] },
+  "mixins": [ "mine_boost.mixins.json" ],
+  "depends": {
+    "fabricloader": ">=0.18.1",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "mineboost.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [ "EntityRenderManagerMixin", "ParticleManagerMixin" ],
+  "injectors": { "defaultRequire": 1 }
+}
