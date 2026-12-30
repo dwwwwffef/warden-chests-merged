@@ -85,6 +85,7 @@ final class HumanWalker {
     private static BlockPos trackedGoal;
     private static Vec3d activeOpenTarget;
     private static double activeOpenStopDist = 3.0;
+    private static Vec3d activeChestAimTarget;
     private static Vec3d lastProgressAnchor;
     private static boolean baseGoalSkipped;
 
@@ -187,7 +188,10 @@ final class HumanWalker {
             releaseMoveKeys(client);
             driving = true;
             resetStuckState();
-            lookHuman(client, player, next.centre(), false, true);
+            if (cfg.autoTurn || cfg.autoOpen) {
+                Vec3d aim = activeChestAimTarget != null ? activeChestAimTarget : next.centre();
+                lookHuman(client, player, aim, false, true);
+            }
             return;
         }
         List<BlockPos> path = PathFinder.path(goal);
@@ -270,6 +274,7 @@ final class HumanWalker {
 
     private static void pickOpenStanceForGoal(World world, ClientPlayerEntity player, BlockPos goal) {
         Vec3d center = Vec3d.ofCenter(goal);
+        activeChestAimTarget = HumanStyle.sampleChestAimTarget(goal);
         HumanStyle.ChestOpenStance stance = HumanStyle.sampleChestOpenStance();
         if (stance != null) {
             double candDist = MathHelper.clamp(stance.dist, 1.8, 3.6);
@@ -615,10 +620,12 @@ final class HumanWalker {
             }
         }
 
-        // Only allow subtle strafe weave when clearly open on sides (never strafe into walls/fences)
+        // Subtle natural strafe weave driven by learned strafeWeaveRate (only when open on that side)
         if (strafeTicks > 0) {
             strafeTicks--;
-            if (postFacingObs >= 2) {
+            Vec3d sideDir = new Vec3d(-postTurnFacing.z * strafeDir, 0.0, postTurnFacing.x * strafeDir);
+            int sideObs = level != null ? classifyObstacle(level, player, sideDir) : 0;
+            if (postFacingObs >= 2 || sideObs >= 2) {
                 strafeTicks = 0;
                 client.options.leftKey.setPressed(false);
                 client.options.rightKey.setPressed(false);
@@ -629,6 +636,16 @@ final class HumanWalker {
         } else {
             client.options.leftKey.setPressed(false);
             client.options.rightKey.setPressed(false);
+            if (wantSprint && straight && canGoForward && postFacingObs == 0 && obstacleAhead == 0
+                    && player.isOnGround() && s.strafeWeaveRate > 0.04
+                    && rng.nextDouble() < Math.min(0.06, s.strafeWeaveRate * 0.08)) {
+                int dir = rng.nextBoolean() ? 1 : -1;
+                Vec3d sideDir = new Vec3d(-postTurnFacing.z * dir, 0.0, postTurnFacing.x * dir);
+                if (level == null || classifyObstacle(level, player, sideDir) == 0) {
+                    strafeDir = dir;
+                    strafeTicks = 2 + rng.nextInt(4);
+                }
+            }
         }
 
         boolean autoStepJump = (postFacingObs == 1 || obstacleAhead == 1) && player.isOnGround() && jumpCooldown <= 0;
@@ -742,28 +759,62 @@ final class HumanWalker {
             maxPitch *= 0.78f;
         }
 
+        // Use learned deadzone & discrete mouse-rest pauses while cruising instead of gliding every tick
+        ThreadLocalRandom rng = ThreadLocalRandom.current();
+        float deadzone = movingFast ? MathHelper.clamp((float) s.deadzoneYawDeg * 0.65f, 1.5f, 4.5f) : 0.8f;
+        if (restTicksLeft > 0) {
+            restTicksLeft--;
+            if (Math.abs(yawDiff) <= deadzone * 1.4f && Math.abs(pitchDiff) <= 3.0f) {
+                lastAppliedDYaw *= 0.35f;
+                lastAppliedDPitch *= 0.35f;
+                lastCommandedYaw = player.getYaw();
+                lastCommandedPitch = player.getPitch();
+                hasCommandedAngles = true;
+                return Math.abs(yawDiff) < 38.0f;
+            }
+            restTicksLeft = 0;
+        }
+
+        // Occasional subtle learned overshoot on larger turns, naturally corrected on subsequent ticks
+        if (burstTicksLeft > 0) {
+            burstTicksLeft--;
+        } else if (Math.abs(yawDiff) > 14.0f && !nearGoal && rng.nextDouble() < Math.min(0.28, s.overshootRate)) {
+            float extra = MathHelper.clamp((float) s.overshootDeg * (0.4f + rng.nextFloat() * 0.5f), 0.8f, 3.2f);
+            glanceOffsetYaw = Math.copySign(extra, yawDiff);
+            burstTicksLeft = 4 + rng.nextInt(4);
+        } else {
+            glanceOffsetYaw = 0.0f;
+        }
+        float effectiveYawDiff = yawDiff + glanceOffsetYaw;
+
         float yawGain = HumanStyle.turnYawGain();
         float pitchGain = HumanStyle.turnPitchGain();
         float maxYawAccel = Math.min(HumanStyle.turnMaxYawAccel(), MAX_YAW_ACCEL);
         float maxPitchAccel = Math.min(HumanStyle.turnMaxPitchAccel(), MAX_PITCH_ACCEL);
 
-        // Smooth proportional target velocity driven by learned human turn gain (decelerates cleanly to 0)
-        float targetDYaw = Math.abs(yawDiff) < 0.6f
+        // Smooth proportional target velocity driven by learned human turn gain (holds still inside deadzone)
+        float targetDYaw = Math.abs(effectiveYawDiff) < deadzone
                 ? 0.0f
-                : MathHelper.clamp(yawDiff * yawGain, -maxYaw, maxYaw);
-        float targetDPitch = Math.abs(pitchDiff) < 0.6f
+                : MathHelper.clamp(effectiveYawDiff * yawGain, -maxYaw, maxYaw);
+        float targetDPitch = Math.abs(pitchDiff) < (movingFast ? 1.2f : 0.6f)
                 ? 0.0f
                 : MathHelper.clamp(pitchDiff * pitchGain, -maxPitch, maxPitch);
 
-        // Low-pass inertia smoothing + learned acceleration clamp for natural human feel
-        float dYaw = MathHelper.lerp(0.40f, lastAppliedDYaw, targetDYaw);
-        float dPitch = MathHelper.lerp(0.35f, lastAppliedDPitch, targetDPitch);
+        if (targetDYaw == 0.0f && targetDPitch == 0.0f && movingFast && restTicksLeft == 0) {
+            restTicksLeft = Math.min(7, Math.max(1, HumanStyle.samplePauseTicks() / 2));
+        }
+
+        // Slightly varied low-pass inertia smoothing + learned acceleration clamp for natural human feel
+        float yawBlend = 0.36f + rng.nextFloat() * 0.09f;
+        float pitchBlend = 0.31f + rng.nextFloat() * 0.09f;
+        float dYaw = MathHelper.lerp(yawBlend, lastAppliedDYaw, targetDYaw);
+        float dPitch = MathHelper.lerp(pitchBlend, lastAppliedDPitch, targetDPitch);
 
         dYaw = MathHelper.clamp(dYaw, lastAppliedDYaw - maxYawAccel, lastAppliedDYaw + maxYawAccel);
         dPitch = MathHelper.clamp(dPitch, lastAppliedDPitch - maxPitchAccel, lastAppliedDPitch + maxPitchAccel);
 
-        // Never overshoot past the remaining angle error
-        if (Math.abs(dYaw) > Math.abs(yawDiff)) dYaw = yawDiff;
+        // Allow subtle overshoot bias to pass through cleanly without forcing an exact snap to 0.0 every tick
+        if (glanceOffsetYaw == 0.0f && Math.abs(dYaw) > Math.abs(yawDiff)) dYaw = yawDiff;
         if (Math.abs(dPitch) > Math.abs(pitchDiff)) dPitch = pitchDiff;
 
         dYaw = MathHelper.clamp(dYaw, -maxYaw, maxYaw);

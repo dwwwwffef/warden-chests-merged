@@ -62,9 +62,9 @@ public final class ChestScreen extends Screen {
         toggle(px + 10 + tW + 4, py + 148, tW, "Бейджи", () -> c.showHudBadges, () -> c.showHudBadges = !c.showHudBadges);
         toggle(px + 10 + (tW + 4) * 2, py + 148, tW, "Диагн.", () -> c.debug, () -> c.debug = !c.debug);
 
-        int halfW = (PANEL_W - 20 - 6) / 2;
-        toggle(px + 10, py + 170, halfW, "Сундуки исп.", () -> c.showKeyTrials, () -> c.showKeyTrials = !c.showKeyTrials);
-        toggle(px + 10 + halfW + 6, py + 170, halfW, "Зловещие исп.", () -> c.showOminous, () -> c.showOminous = !c.showOminous);
+        toggle(px + 10, py + 170, tW, "Авто-лут", () -> c.autoLoot, () -> c.autoLoot = !c.autoLoot);
+        toggle(px + 10 + tW + 4, py + 170, tW, "Сундуки исп.", () -> c.showKeyTrials, () -> c.showKeyTrials = !c.showKeyTrials);
+        toggle(px + 10 + (tW + 4) * 2, py + 170, tW, "Зловещие исп.", () -> c.showOminous, () -> c.showOminous = !c.showOminous);
 
         // Compact zone coordinates
         number(px + 42, py + 198, 54, c.x1, v -> c.x1 = v);

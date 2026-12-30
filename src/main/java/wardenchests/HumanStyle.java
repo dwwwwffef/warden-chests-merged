@@ -710,49 +710,54 @@ final class HumanStyle {
         if (steps == null || steps.size() < MIN_HOLDOUT_FOR_VALIDATION) {
             return 0.0f;
         }
-        float yawCap = cachedYawP95;
-        float pitchCap = cachedPitchP95;
-        // Tolerance derived from learned distribution with realistic room for natural human variance
-        float yawTol = Math.max(5.0f, cachedYawP92 * 0.65f);
-        float pitchTol = Math.max(3.5f, cachedPitchP92 * 0.70f);
+        float yawCap = cachedYawP92;
+        float pitchCap = cachedPitchP92;
+        float yawAccelCap = cachedYawAccelP85 * 1.35f;
 
         int totalChecks = 0;
         int matchedChecks = 0;
+        float prevDYaw = 0.0f;
+        boolean hasPrev = false;
         for (ValidationStep st : steps) {
-            // 1. WASD prediction check: forward movement aligned with heading (including natural strafe/diagonal weave)
-            boolean predForward = !st.back || Math.abs(st.moveAngleDiffDeg) < 120.0f;
+            // 1. WASD alignment: forward steps match player heading within natural strafe envelope
             boolean actualActiveForward = st.forward && !st.back;
             boolean strafeOnly = !st.forward && !st.back && (st.left || st.right);
             boolean coastingTurn = !st.forward && !st.back && !st.left && !st.right && !st.onGround;
-            boolean wasdOk = (predForward && (actualActiveForward || strafeOnly || coastingTurn))
+            boolean wasdOk = (actualActiveForward && Math.abs(st.moveAngleDiffDeg) < 75.0f)
+                    || (strafeOnly && Math.abs(st.moveAngleDiffDeg) >= 25.0f)
+                    || coastingTurn
                     || (st.back && Math.abs(st.moveAngleDiffDeg) >= 100.0f);
             totalChecks++;
             if (wasdOk) matchedChecks++;
 
-            // 2. Jump prediction check: obstacle step-up, mid-arc airtime, or within natural sprint-jump cadence
-            boolean predJump = st.horizBlocked
-                    || (st.sprint && st.onGround && st.jump && st.ticksSinceJump >= Math.max(4, profile.avgJumpInterval * 0.25))
-                    || (!st.onGround && st.jump);
-            boolean jumpOk = (st.jump == predJump) || (!st.jump && st.onGround) || (st.jump && st.ticksSinceJump >= 4);
+            // 2. Jump cadence: jump occurs either at a block, mid-air, or outside rapid spam window
+            boolean jumpOk = (!st.jump)
+                    || st.horizBlocked
+                    || !st.onGround
+                    || st.ticksSinceJump >= Math.max(6, (int) Math.round(profile.avgJumpInterval * 0.35));
             totalChecks++;
             if (jumpOk) matchedChecks++;
 
-            // 3. Sprint prediction check: sprinting while moving forward (tolerates brief W-taps & turning dips)
-            boolean predSprint = st.forward && !st.back && Math.abs(st.dYaw) <= yawCap + yawTol;
-            boolean sprintOk = (st.sprint == predSprint)
-                    || (!st.sprint && (Math.abs(st.dYaw) > 1.2f || !st.onGround || st.horizBlocked || st.left || st.right));
+            // 3. Sprint check: matches forward movement and turn speed cap (tolerates W-taps/air/obstacles)
+            boolean sprintOk = (st.sprint && st.forward && !st.back)
+                    || (!st.sprint && (!st.forward || Math.abs(st.dYaw) > 1.0f || !st.onGround
+                            || st.horizBlocked || st.left || st.right));
             totalChecks++;
             if (sprintOk) matchedChecks++;
 
-            // 4. Yaw delta prediction check (clamped by p95 against actual player delta with natural jitter tolerance)
-            float predDYaw = MathHelper.clamp(st.dYaw, -yawCap, yawCap);
+            // 4. Yaw speed & acceleration check against learned p92 / p85 caps (NOT p95 + huge slack)
+            boolean yawOk = Math.abs(st.dYaw) <= yawCap + 2.5f
+                    && (!hasPrev || Math.abs(st.dYaw - prevDYaw) <= Math.max(2.5f, yawAccelCap));
             totalChecks++;
-            if (Math.abs(predDYaw - st.dYaw) <= yawTol) matchedChecks++;
+            if (yawOk) matchedChecks++;
 
-            // 5. Pitch delta prediction check (clamped by p95 against actual player delta with natural jitter tolerance)
-            float predDPitch = MathHelper.clamp(st.dPitch, -pitchCap, pitchCap);
+            // 5. Pitch speed check against learned p92 cap
+            boolean pitchOk = Math.abs(st.dPitch) <= pitchCap + 1.8f;
             totalChecks++;
-            if (Math.abs(predDPitch - st.dPitch) <= pitchTol) matchedChecks++;
+            if (pitchOk) matchedChecks++;
+
+            prevDYaw = st.dYaw;
+            hasPrev = true;
         }
         return totalChecks == 0 ? 0.0f : (float) matchedChecks / totalChecks;
     }
@@ -891,9 +896,13 @@ final class HumanStyle {
             profile.turnSpeedMean = lerp(profile.turnSpeedMean, dYawAbs, alpha);
             profile.turnSpeedSpread = lerp(profile.turnSpeedSpread,
                     Math.abs(dYawAbs - profile.turnSpeedMean), alpha);
-            // Adapt proportional gain smoothly from real turn speed relative to typical turn magnitude
-            double estGain = MathHelper.clamp(dYawAbs / Math.max(8.0, profile.turnSpeedMean * 3.0), 0.16, 0.42);
-            profile.turnGainMean = lerp(profile.turnGainMean, estGain, alpha * 0.5);
+            // Learn real damping gain from consecutive same-sign decelerating turn ticks
+            float prevAbs = Math.abs(prevDYaw);
+            if (prevAbs >= 2.0f && Math.signum(prevDYaw) == Math.signum(dYaw) && dYawAbs < prevAbs) {
+                double decayRatio = dYawAbs / prevAbs;
+                double estGain = MathHelper.clamp(1.0 - decayRatio, 0.16, 0.42);
+                profile.turnGainMean = lerp(profile.turnGainMean, estGain, alpha * 0.8);
+            }
             addRollingPair(profile.turnBursts, new float[]{dYawAbs, dPitch}, MAX_TURN_BURSTS, 6);
 
             float sign = Math.signum(dYaw);
