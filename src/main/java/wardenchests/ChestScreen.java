@@ -78,10 +78,20 @@ public final class ChestScreen extends Screen {
         number(px + 274, py + 220, 50, c.listY, v -> c.listY = Math.max(0, Math.min(90, v)));
 
         // Range slider + bottom buttons
-        addDrawableChild(new RangeSlider(px + 10, py + 247, PANEL_W - 154));
-        button(px + PANEL_W - 138, py + 247, 64, "Очистить", UiTheme.DANGER, () -> {
+        addDrawableChild(new RangeSlider(px + 10, py + 247, PANEL_W - 168));
+        button(px + PANEL_W - 152, py + 247, 78, "Сброс тайм.", UiTheme.DANGER, () -> {
+            for (ChestConfig.Chest chest : c.chests) {
+                String spot = ChestConfig.spot(chest.x, chest.y, chest.z);
+                c.spots.put(spot, ChestConfig.kindName(chest));
+                if (chest.trial) {
+                    c.trialSpots.add(spot);
+                }
+            }
             c.chests.clear();
             ChestConfig.save();
+            if (client != null && client.player != null) {
+                client.player.sendMessage(Text.literal("Таймеры сундуков сброшены (не прогружены)"), true);
+            }
         });
         button(px + PANEL_W - 70, py + 247, 60, "Готово", UiTheme.EMERALD, this::close);
     }

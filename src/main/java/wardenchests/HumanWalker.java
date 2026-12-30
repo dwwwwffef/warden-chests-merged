@@ -80,6 +80,7 @@ final class HumanWalker {
     private static int recoveryBackTicks;
     private static int recoveryStrafeDir;
     private static float recoveryYawBias;
+    private static float recoveryTargetYaw;
     private static int recoveryAttempts;
     private static long lastRerouteAtMs;
     private static BlockPos trackedGoal;
@@ -530,29 +531,31 @@ final class HumanWalker {
                 recoveryTicksLeft = 10;
                 recoveryBackTicks = 4;
                 recoveryYawBias = MathHelper.clamp(escapeAngleDeg, -70.0f, 70.0f);
+                recoveryTargetYaw = player.getYaw() + recoveryYawBias;
             } else if (obstacleAhead == 1 && facingObstacle == 1 && recoveryAttempts == 1) {
                 client.options.jumpKey.setPressed(true);
                 jumpCooldown = 8;
                 recoveryTicksLeft = 8;
                 recoveryBackTicks = 0;
                 recoveryYawBias = 0.0f;
+                recoveryTargetYaw = player.getYaw();
             } else if (recoveryAttempts == 1) {
                 recoveryTicksLeft = 10;
                 recoveryBackTicks = 0;
                 recoveryYawBias = MathHelper.clamp(escapeAngleDeg, -70.0f, 70.0f);
+                recoveryTargetYaw = player.getYaw() + recoveryYawBias;
             } else {
                 recoveryTicksLeft = 16;
                 recoveryBackTicks = 5;
                 recoveryYawBias = MathHelper.clamp(escapeAngleDeg, -90.0f, 90.0f);
+                recoveryTargetYaw = player.getYaw() + recoveryYawBias;
             }
         }
 
         // Execute active obstacle-avoidance maneuver (NEVER press W into a solid wall!)
         if (recoveryTicksLeft > 0) {
             recoveryTicksLeft--;
-            float baseYaw = (float) Math.toDegrees(Math.atan2(-facingDir.x, facingDir.z));
-            float steerYaw = baseYaw + recoveryYawBias;
-            Vec3d steerDir = horizontalLookVec(steerYaw);
+            Vec3d steerDir = horizontalLookVec(recoveryTargetYaw);
             Vec3d steerTarget = player.getEyePos().add(steerDir.multiply(4.0));
             lookHuman(client, player, steerTarget, false, false);
 
@@ -778,10 +781,16 @@ final class HumanWalker {
         // Occasional subtle learned overshoot on larger turns, naturally corrected on subsequent ticks
         if (burstTicksLeft > 0) {
             burstTicksLeft--;
-        } else if (Math.abs(yawDiff) > 14.0f && !nearGoal && rng.nextDouble() < Math.min(0.28, s.overshootRate)) {
-            float extra = MathHelper.clamp((float) s.overshootDeg * (0.4f + rng.nextFloat() * 0.5f), 0.8f, 3.2f);
+            if (!movingFast || nearGoal || Math.abs(yawDiff) <= Math.abs(glanceOffsetYaw) + 1.0f
+                    || Math.signum(yawDiff) != Math.signum(glanceOffsetYaw)) {
+                glanceOffsetYaw = 0.0f;
+                burstTicksLeft = 0;
+            }
+        } else if (movingFast && Math.abs(yawDiff) > 16.0f && Math.abs(yawDiff) < 110.0f
+                && !nearGoal && rng.nextDouble() < Math.min(0.22, s.overshootRate)) {
+            float extra = MathHelper.clamp((float) s.overshootDeg * (0.4f + rng.nextFloat() * 0.4f), 0.8f, 2.5f);
             glanceOffsetYaw = Math.copySign(extra, yawDiff);
-            burstTicksLeft = 4 + rng.nextInt(4);
+            burstTicksLeft = 3 + rng.nextInt(3);
         } else {
             glanceOffsetYaw = 0.0f;
         }
