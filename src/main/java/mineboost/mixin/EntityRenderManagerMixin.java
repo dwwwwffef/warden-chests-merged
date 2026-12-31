@@ -10,7 +10,6 @@ import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.decoration.ArmorStandEntity;
 import net.minecraft.entity.decoration.ItemFrameEntity;
 import net.minecraft.entity.decoration.painting.PaintingEntity;
-import net.minecraft.entity.mob.MobEntity;
 import net.minecraft.entity.player.PlayerEntity;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -29,9 +28,9 @@ public class EntityRenderManagerMixin {
                 && entity != MinecraftClient.getInstance().player;
         boolean drop = c.hideDrops && (entity instanceof ItemEntity || entity instanceof ExperienceOrbEntity);
         boolean stand = (c.boxPvp || c.hidePlayers) && entity instanceof ArmorStandEntity && !entity.hasCustomName();
-        // Box PvP: mobs and wall decor are not needed; projectiles and holograms stay
-        boolean extra = c.boxPvp && (entity instanceof MobEntity
-                || entity instanceof ItemFrameEntity || entity instanceof PaintingEntity);
+        // Box PvP: wall decor is not needed; mobs (traders), projectiles and holograms stay
+        boolean extra = c.boxPvp && (
+                entity instanceof ItemFrameEntity || entity instanceof PaintingEntity);
         if (player || drop || stand || extra) cir.setReturnValue(false);
     }
 }
