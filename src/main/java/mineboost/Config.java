@@ -10,7 +10,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 public final class Config {
-    public boolean enabled = false;
+    public boolean enabled = false; // auto-mine mode
+    public boolean boxPvp = false;
     public boolean hidePlayers = true;
     public boolean hideDrops = true;
     public boolean hideParticles = true;
@@ -22,6 +23,14 @@ public final class Config {
     int biomeBlend;
     boolean entityShadows;
     CloudRenderMode clouds;
+    boolean savedPvp = false;
+    boolean smoothLight;
+    boolean vsync;
+    int maxFps;
+
+    public boolean active() {
+        return enabled || boxPvp;
+    }
 
     private static final Gson GSON = new Gson();
     private static Config instance = new Config();
@@ -57,25 +66,40 @@ public final class Config {
     static void applyGraphics() {
         Config c = instance;
         GameOptions o = MinecraftClient.getInstance().options;
-        boolean want = c.enabled && c.lowGraphics;
-        if (want && !c.saved) {
-            c.viewDistance = o.getViewDistance().getValue();
-            c.biomeBlend = o.getBiomeBlendRadius().getValue();
-            c.entityShadows = o.getEntityShadows().getValue();
-            c.clouds = o.getCloudRenderMode().getValue();
-            c.saved = true;
-            o.getViewDistance().setValue(Math.min(4, c.viewDistance));
-            o.getBiomeBlendRadius().setValue(0);
-            o.getEntityShadows().setValue(false);
-            o.getCloudRenderMode().setValue(CloudRenderMode.OFF);
-            o.write();
-        } else if (!want && c.saved) {
+        // Always restore first, so switching modes never saves already lowered values
+        if (c.saved) {
             o.getViewDistance().setValue(c.viewDistance);
             o.getBiomeBlendRadius().setValue(c.biomeBlend);
             o.getEntityShadows().setValue(c.entityShadows);
             o.getCloudRenderMode().setValue(c.clouds);
             c.saved = false;
-            o.write();
         }
+        if (c.savedPvp) {
+            o.getAo().setValue(c.smoothLight);
+            o.getEnableVsync().setValue(c.vsync);
+            o.getMaxFps().setValue(c.maxFps);
+            c.savedPvp = false;
+        }
+        if (c.active() && c.lowGraphics) {
+            c.viewDistance = o.getViewDistance().getValue();
+            c.biomeBlend = o.getBiomeBlendRadius().getValue();
+            c.entityShadows = o.getEntityShadows().getValue();
+            c.clouds = o.getCloudRenderMode().getValue();
+            c.saved = true;
+            o.getViewDistance().setValue(Math.min(c.boxPvp ? 5 : 4, c.viewDistance));
+            o.getBiomeBlendRadius().setValue(0);
+            o.getEntityShadows().setValue(false);
+            o.getCloudRenderMode().setValue(CloudRenderMode.OFF);
+            if (c.boxPvp) {
+                c.smoothLight = o.getAo().getValue();
+                c.vsync = o.getEnableVsync().getValue();
+                c.maxFps = o.getMaxFps().getValue();
+                c.savedPvp = true;
+                o.getAo().setValue(false);
+                o.getEnableVsync().setValue(false);
+                o.getMaxFps().setValue(260);
+            }
+        }
+        o.write();
     }
 }

@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "id": "mine_boost",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "name": "Mine Boost",
-  "description": "FPS на автошахте: скрывает игроков, дроп и частицы. Меню на клавишу O.",
+  "description": "FPS на автошахте и бокс PvP. Меню на клавишу O.",
   "license": "All-Rights-Reserved",
   "environment": "client",
   "entrypoints": { "client": [ "mineboost.MineBoost" ] },

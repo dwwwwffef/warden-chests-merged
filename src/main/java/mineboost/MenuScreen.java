@@ -16,11 +16,19 @@ public final class MenuScreen extends Screen {
     protected void init() {
         Config c = Config.get();
         int y = height / 2 - 60;
-        toggle(y, "Буст", () -> c.enabled, () -> c.enabled = !c.enabled);
-        toggle(y + 28, "Скрывать игроков", () -> c.hidePlayers, () -> c.hidePlayers = !c.hidePlayers);
-        toggle(y + 52, "Скрывать дроп и опыт", () -> c.hideDrops, () -> c.hideDrops = !c.hideDrops);
-        toggle(y + 76, "Без частиц", () -> c.hideParticles, () -> c.hideParticles = !c.hideParticles);
-        toggle(y + 100, "Слабая графика", () -> c.lowGraphics, () -> c.lowGraphics = !c.lowGraphics);
+        // Only one mode at a time: the mine hides players, box PvP must show them
+        toggle(y, "Буст шахты", () -> c.enabled, () -> {
+            c.enabled = !c.enabled;
+            if (c.enabled) c.boxPvp = false;
+        });
+        toggle(y + 24, "Буст бокс PvP", () -> c.boxPvp, () -> {
+            c.boxPvp = !c.boxPvp;
+            if (c.boxPvp) c.enabled = false;
+        });
+        toggle(y + 52, "Скрывать игроков (шахта)", () -> c.hidePlayers, () -> c.hidePlayers = !c.hidePlayers);
+        toggle(y + 76, "Скрывать дроп и опыт", () -> c.hideDrops, () -> c.hideDrops = !c.hideDrops);
+        toggle(y + 100, "Без частиц", () -> c.hideParticles, () -> c.hideParticles = !c.hideParticles);
+        toggle(y + 124, "Слабая графика", () -> c.lowGraphics, () -> c.lowGraphics = !c.lowGraphics);
     }
 
     private void toggle(int y, String name, BooleanSupplier value, Runnable flip) {
@@ -28,7 +36,7 @@ public final class MenuScreen extends Screen {
             flip.run();
             Config.applyGraphics();
             Config.save();
-            button.setMessage(label(name, value.getAsBoolean()));
+            clearAndInit();
         }).dimensions(width / 2 - 100, y, 200, 20).build());
     }
 
