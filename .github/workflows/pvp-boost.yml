@@ -1,0 +1,30 @@
+name: Build PvP Boost
+
+on:
+  push:
+    branches: [ pvp-boost ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.2.1
+      - name: Build JAR
+        run: gradle build --no-daemon
+      - name: Show mixin target signatures
+        run: |
+          JAR=$(find ~/.gradle .gradle -name '*.jar' -path '*minecraft*' -path '*yarn*' ! -name '*sources*' | head -1)
+          echo "$JAR"
+          javap -p -classpath "$JAR" net.minecraft.client.particle.ParticleManager | grep addParticle
+          javap -p -classpath "$JAR" net.minecraft.client.render.entity.EntityRenderManager | grep shouldRender
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pvp-boost-jar
+          path: build/libs/*.jar
