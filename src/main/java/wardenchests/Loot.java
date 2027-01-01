@@ -546,10 +546,10 @@ final class Loot {
         float dp = pitch - player.getPitch();
         double left = Math.hypot(dy, dp);
 
-        float maxYaw = Math.min(HumanStyle.sampleChestTurnYawSpeed(Math.abs(dy)), HumanStyle.yawMaxPerTick());
+        float maxYaw = Math.min(Math.min(HumanStyle.sampleChestTurnYawSpeed(Math.abs(dy)), HumanStyle.yawMaxPerTick()), 8.0F);
         float maxPitch = Math.min(HumanStyle.sampleChestTurnPitchSpeed(Math.abs(dp)), HumanStyle.pitchMaxPerTick());
-        float maxYawAccel = HumanStyle.turnMaxYawAccel();
-        float maxPitchAccel = HumanStyle.turnMaxPitchAccel();
+        float maxYawAccel = Math.min(HumanStyle.turnMaxYawAccel(), 2.0F);
+        float maxPitchAccel = Math.min(HumanStyle.turnMaxPitchAccel(), 1.0F);
 
         float targetDYaw = Math.abs(dy) < 0.6F ? 0.0F
                 : MathHelper.clamp(dy * HumanStyle.turnYawGain(), -maxYaw, maxYaw);
@@ -568,7 +568,7 @@ final class Loot {
 
         float flick = FLICK.step(dy);
         if (!Float.isNaN(flick)) {
-            flick = MathHelper.clamp(flick, -Math.min(maxYaw, 10.0F), Math.min(maxYaw, 10.0F));
+            flick = MathHelper.clamp(flick, -Math.min(maxYaw, 8.0F), Math.min(maxYaw, 8.0F));
             dYaw = MathHelper.clamp(flick, lastTurnDYaw - maxYawAccel, lastTurnDYaw + maxYawAccel);
         }
 

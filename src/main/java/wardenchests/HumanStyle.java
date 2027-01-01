@@ -27,16 +27,16 @@ import net.minecraft.util.math.Vec3d;
 final class HumanStyle {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final int WINDOW_TICKS = 15;
-    private static final int MAX_STRAIGHT_SNIPPETS = 240;
-    private static final int MAX_TURN_BURSTS = 160;
-    private static final int MAX_SPEED_DIST = 600;
-    private static final int MAX_PAUSE_DIST = 240;
-    private static final int MAX_MICRO_CORRECTIONS = 240;
+    private static final int MAX_STRAIGHT_SNIPPETS = 800;
+    private static final int MAX_TURN_BURSTS = 600;
+    private static final int MAX_SPEED_DIST = 2400;
+    private static final int MAX_PAUSE_DIST = 800;
+    private static final int MAX_MICRO_CORRECTIONS = 800;
     private static final int MAX_HOLDOUT_STEPS = 200;
     private static final int MIN_HOLDOUT_FOR_VALIDATION = 60;
-    private static final int MAX_CHEST_OPEN_STANCES = 180;
-    private static final int MAX_CHEST_TURN_BURSTS = 240;
-    private static final int MAX_ACCEL_DIST = 320;
+    private static final int MAX_CHEST_OPEN_STANCES = 500;
+    private static final int MAX_CHEST_TURN_BURSTS = 800;
+    private static final int MAX_ACCEL_DIST = 1200;
     private static final int RECENT_TURN_WINDOW = 12;
 
     static final long TARGET_CLEAN_SAMPLES = 4800L;
@@ -412,7 +412,7 @@ final class HumanStyle {
     /** Collects consecutive same-direction turn ticks into one flick. */
     private static void recordFlick(float dYaw) {
         float abs = Math.abs(dYaw);
-        boolean turning = abs >= 1.5f && abs <= 60.0f;
+        boolean turning = abs >= 1.5f && abs <= 30.0f;
         if (!CURRENT_FLICK.isEmpty() && (!turning || Math.signum(dYaw) != currentFlickSign)) {
             finishFlick();
         }
@@ -430,7 +430,7 @@ final class HumanStyle {
             float[] f = new float[CURRENT_FLICK.size()];
             for (int i = 0; i < f.length; i++) f[i] = CURRENT_FLICK.get(i);
             profile.flicks.add(f);
-            while (profile.flicks.size() > 250) profile.flicks.remove(0);
+            while (profile.flicks.size() > 800) profile.flicks.remove(0);
             dirty = true;
         }
         CURRENT_FLICK.clear();

@@ -72,6 +72,10 @@ final class AutoActions {
         return phase != Phase.IDLE;
     }
 
+    static BlockPos walkingTarget() {
+        return isWalkingBase() ? currentTarget : null;
+    }
+
     static boolean isWalkingBase() {
         return phase == Phase.WALKING_STORAGE || phase == Phase.WALKING_SUPPLY;
     }
@@ -452,7 +456,7 @@ final class AutoActions {
             }
             return false;
         }
-        if (arrivedTicks % 18 == 0) {
+        if (arrivedTicks >= 8 && (arrivedTicks - 8) % 18 == 0) { // let the camera settle first
             Vec3d eye = player.getEyePos();
             Vec3d center = Vec3d.ofCenter(target);
             Vec3d toChest = center.subtract(eye);

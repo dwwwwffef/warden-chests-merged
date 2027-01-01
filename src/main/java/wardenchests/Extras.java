@@ -113,6 +113,19 @@ final class Extras {
     static void renderRoute(DrawContext context, float tickProgress) {
         MinecraftClient client = MinecraftClient.getInstance();
         String world = ChestTracker.worldKey(client);
+        BlockPos baseTarget = AutoActions.walkingTarget();
+        if (baseTarget != null) {
+            Draw3d lines = new Draw3d(context, tickProgress);
+            Vec3d last = null;
+            for (BlockPos step : PathFinder.path(baseTarget)) {
+                Vec3d at = onFloor(step);
+                if (last != null) {
+                    lines.segment(last, at, 3, 0xFF00E5FF);
+                }
+                last = at;
+            }
+            return;
+        }
         // On the way back to the base only that way is shown.
         boolean goingHome = Base.returning() && Base.point(world) != null;
         if (!ChestConfig.get().route || goingHome || !ChestTracker.nearCity(client)) {

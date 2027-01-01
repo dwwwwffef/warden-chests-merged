@@ -33,10 +33,10 @@ final class HumanWalker {
     private static final long REROUTE_COOLDOWN_MS = 3000L; // minimum 3.0s cooldown between reroutes
     private static final double CLOSE_GOAL_PRIORITY_DIST = 10.0; // prioritize nearby goal over reroute/search
     private static final double SOFT_CORRIDOR_HALF_WIDTH = 0.45;
-    private static final float MAX_YAW_STEP_HARD = 10.0f;
-    private static final float MAX_PITCH_STEP_HARD = 5.5f;
-    private static final float MAX_YAW_ACCEL = 3.0f;
-    private static final float MAX_PITCH_ACCEL = 1.5f;
+    private static final float MAX_YAW_STEP_HARD = 8.0f;
+    private static final float MAX_PITCH_STEP_HARD = 4.0f;
+    private static final float MAX_YAW_ACCEL = 2.0f;
+    private static final float MAX_PITCH_ACCEL = 1.0f;
     private static final float MIN_WALK_PITCH = -10.0f; // prevent tilting up into ceiling during pathing/avoidance
     private static final float MAX_WALK_PITCH = 28.0f;
     private static final float MIN_NEAR_GOAL_PITCH = -24.0f;
@@ -90,6 +90,7 @@ final class HumanWalker {
     private static Vec3d activeChestAimTarget;
     private static Vec3d lastProgressAnchor;
     private static boolean baseGoalSkipped;
+    private static int nearChestTicks;
 
     // HUD lock notification badge state
     private static String lockedNoticeText = "";
@@ -201,7 +202,8 @@ final class HumanWalker {
         }
         List<BlockPos> path = PathFinder.path(goal);
         if (path.isEmpty()) {
-            if (dist <= CLOSE_GOAL_PRIORITY_DIST && canGoDirect(player, goal)) {
+            if (dist <= CLOSE_GOAL_PRIORITY_DIST && canGoDirect(player, goal)
+                    && !wardenAhead(player, List.of(goal))) {
                 Vec3d targetVec = activeOpenTarget != null && dist > 2.2 ? activeOpenTarget : next.centre();
                 driveTowards(client, targetVec, false, false, world, goal, true);
                 return;
@@ -209,11 +211,31 @@ final class HumanWalker {
             stop(client);
             return;
         }
+        if (wardenAhead(player, path)) {
+            stop(client); // an old path leads towards a warden: wait for the new one
+            return;
+        }
         if (atDeadEnd(player, path)) {
             stop(client); // the route watcher moves on to another chest
             return;
         }
         walkAlongPath(client, path, true, world, goal, true);
+    }
+
+    /** Whether the next blocks lead closer to a warden than allowed (15 blocks). */
+    private static boolean wardenAhead(ClientPlayerEntity player, List<BlockPos> path) {
+        Vec3d me = player.getEntityPos();
+        for (ChestTracker.Sighting seen : ChestTracker.SIGHTINGS.values()) {
+            double now = seen.pos().distanceTo(me);
+            for (BlockPos p : path) {
+                Vec3d at = Vec3d.ofBottomCenter(p);
+                double away = seen.pos().distanceTo(at);
+                if (at.distanceTo(me) <= 6.0 && away < 15.0 && away < now - 0.7) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static boolean canGoDirect(ClientPlayerEntity player, BlockPos goal) {
@@ -245,10 +267,13 @@ final class HumanWalker {
         updateGoalTracking(client.world, player, target);
         Vec3d center = Vec3d.ofCenter(target);
         double stopDist = MathHelper.clamp(activeOpenStopDist, 2.0, 3.6);
-        if (player.getEyePos().squaredDistanceTo(center) <= 3.8 * 3.8
-                && PathFinder.sees(player.getEyePos(), target)) {
+        boolean usable = player.getEyePos().squaredDistanceTo(center) <= 3.8 * 3.8
+                && PathFinder.sees(player.getEyePos(), target);
+        nearChestTicks = usable ? nearChestTicks + 1 : 0;
+        // Stop where the player usually opens chests from; if that spot cannot be reached, open from here
+        if (usable && (player.squaredDistanceTo(center) <= stopDist * stopDist || nearChestTicks > 40)) {
             releaseMoveKeys(client);
-            lookHuman(client, player, center, false, true);
+            lookHuman(client, player, activeChestAimTarget != null ? activeChestAimTarget : center, false, true);
             return true;
         }
         List<BlockPos> path = PathFinder.path(target);
@@ -256,7 +281,7 @@ final class HumanWalker {
             if (atDeadEnd(player, path)) {
                 releaseMoveKeys(client);
             } else {
-                walkAlongPath(client, path, false, null, target, false);
+                walkAlongPath(client, path, player.squaredDistanceTo(center) > 36.0, null, target, false);
             }
         } else if (canGoDirect(player, target)) {
             Vec3d targetVec = activeOpenTarget != null && player.squaredDistanceTo(center) > 4.0
@@ -273,6 +298,7 @@ final class HumanWalker {
         if (trackedGoal == null || !trackedGoal.equals(goal)) {
             trackedGoal = goal;
             recoveryAttempts = 0;
+            nearChestTicks = 0;
             stuckTicks = 0;
             wallTicks = 0;
             wrongWayTicks = 0;
@@ -637,7 +663,10 @@ final class HumanWalker {
         // Re-check facing direction AFTER camera turn before pressing W!
         Vec3d postTurnFacing = horizontalLookVec(player.getYaw());
         int postFacingObs = level != null ? classifyObstacle(level, player, postTurnFacing) : 0;
-        boolean canGoForward = postFacingObs < 2;
+        float offTarget = MathHelper.wrapDegrees(
+                (float) Math.toDegrees(Math.atan2(curX - targetVec.x, targetVec.z - curZ)) - player.getYaw());
+        // Turn first, then walk: with a slow camera a sharp corner would otherwise be overshot
+        boolean canGoForward = postFacingObs < 2 && Math.abs(offTarget) < 70.0f;
 
         // Occasional W-tap / brief sprint release
         if (wTapTicks > 0) {
