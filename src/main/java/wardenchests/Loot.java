@@ -56,8 +56,6 @@ final class Loot {
     private static final long AFTER_TIMER = 250L; // the hologram must stay gone, not just blink
     private static BlockPos turningTo;
     private static Vec3d turningAimTarget;
-    private static float lastTurnDYaw;
-    private static float lastTurnDPitch;
     private static boolean modInteracting;
     /** Chests already opened: {their readyAt then, when}. */
     private static final Map<BlockPos, long[]> OPENED = new HashMap<>();
@@ -79,6 +77,10 @@ final class Loot {
                     usedByMod = false;
                     usedPos = pos;
                     usedInZone = ChestTracker.inZone(pos.getX(), pos.getY(), pos.getZ());
+                    if (!modInteracting && !HumanWalker.isDriving() && !Loot.isTurning() && !AutoActions.isBusy()
+                            && player instanceof ClientPlayerEntity opener) {
+                        ChestAim.record(opener, pos, ChestTracker.worldKey(MinecraftClient.getInstance()));
+                    }
                     if (!modInteracting && !HumanWalker.isDriving() && !AutoActions.isBusy()
                             && !ChestConfig.get().autoOpen && !ChestConfig.get().autoTurn
                             && player instanceof ClientPlayerEntity cp) {
@@ -447,13 +449,11 @@ final class Loot {
     private static void openReady(MinecraftClient client) {
         ChestConfig config = ChestConfig.get();
         ClientPlayerEntity player = client.player;
-        if (!config.warden || !config.autoOpen || !config.zone || player == null || client.world == null
+        if (!config.warden || !(config.autoOpen || config.autoWalk) || !config.zone || player == null || client.world == null
                 || client.currentScreen != null || player.isSneaking() || player.isUsingItem()
                 || AutoActions.isBusy()) {
             BARE.clear();
             turningTo = null;
-            lastTurnDYaw = 0.0F;
-            lastTurnDPitch = 0.0F;
             return;
         }
         String world = ChestTracker.worldKey(client);
@@ -488,7 +488,7 @@ final class Loot {
             }
             double ahead = centre.subtract(eye).normalize().dotProduct(look);
             // Without turning only what is already in front counts.
-            if ((config.autoTurn || ahead > 0.7) && (ahead > bestAhead || pos.equals(turningTo))) {
+            if ((config.autoTurn || config.autoWalk || ahead > 0.7) && (ahead > bestAhead || pos.equals(turningTo))) {
                 best = chest;
                 bestHit = hit;
                 bestAhead = pos.equals(turningTo) ? 2 : ahead;
@@ -497,23 +497,24 @@ final class Loot {
         if (best == null) {
             turningTo = null;
             turningAimTarget = null;
-            lastTurnDYaw = 0.0F;
-            lastTurnDPitch = 0.0F;
+            ChestAim.reset();
             return;
         }
         BlockPos pos = bestHit.getBlockPos();
-        if (config.autoTurn) {
-            if (!pos.equals(turningTo) || turningAimTarget == null) {
-                turningAimTarget = HumanStyle.sampleChestAimTarget(pos);
-            }
-            if (!turnTowards(player, pos, turningAimTarget.subtract(eye))) {
-                return;
+        if (!pos.equals(turningTo) || turningAimTarget == null) {
+            turningAimTarget = HumanStyle.sampleChestAimTarget(pos);
+            if (!PathFinder.sees(eye, pos)) {
+                turningAimTarget = Vec3d.ofCenter(pos);
             }
         }
+        turningTo = pos;
+        BlockHitResult aimed = ChestAim.aim(player, pos, turningAimTarget, config.autoTurn || config.autoWalk);
+        if (aimed == null) {
+            return;
+        }
+        bestHit = aimed;
         turningTo = null;
         turningAimTarget = null;
-        lastTurnDYaw = 0.0F;
-        lastTurnDPitch = 0.0F;
         OPENED.put(pos, new long[] {best.readyAt, now});
         modInteracting = true;
         try {
@@ -525,68 +526,9 @@ final class Loot {
         usedByMod = true; // after the call: using a block marks it as the player's
     }
 
-    private static final Flick FLICK = new Flick();
-
     /** True while Loot auto-turn is actively rotating the camera toward a chest. */
     static boolean isTurning() {
         return turningTo != null;
-    }
-
-    /** One tick of learned human-style turning; true once the chest is straight ahead. */
-    private static boolean turnTowards(ClientPlayerEntity player, BlockPos pos, Vec3d to) {
-        if (!pos.equals(turningTo)) {
-            turningTo = pos;
-            FLICK.reset();
-            lastTurnDYaw = 0.0F;
-            lastTurnDPitch = 0.0F;
-        }
-        float yaw = (float) Math.toDegrees(Math.atan2(-to.x, to.z));
-        float pitch = (float) -Math.toDegrees(Math.atan2(to.y, Math.hypot(to.x, to.z)));
-        float dy = MathHelper.wrapDegrees(yaw - player.getYaw());
-        float dp = pitch - player.getPitch();
-        double left = Math.hypot(dy, dp);
-
-        float maxYaw = Math.min(Math.min(HumanStyle.sampleChestTurnYawSpeed(Math.abs(dy)), HumanStyle.yawMaxPerTick()), 8.0F);
-        float maxPitch = Math.min(HumanStyle.sampleChestTurnPitchSpeed(Math.abs(dp)), HumanStyle.pitchMaxPerTick());
-        float maxYawAccel = Math.min(HumanStyle.turnMaxYawAccel(), 2.0F);
-        float maxPitchAccel = Math.min(HumanStyle.turnMaxPitchAccel(), 1.0F);
-
-        float targetDYaw = Math.abs(dy) < 0.6F ? 0.0F
-                : MathHelper.clamp(dy * HumanStyle.turnYawGain(), -maxYaw, maxYaw);
-        float targetDPitch = Math.abs(dp) < 0.6F ? 0.0F
-                : MathHelper.clamp(dp * HumanStyle.turnPitchGain(), -maxPitch, maxPitch);
-
-        float dYaw = MathHelper.lerp(0.42F, lastTurnDYaw, targetDYaw);
-        float dPitch = MathHelper.lerp(0.38F, lastTurnDPitch, targetDPitch);
-        dYaw = MathHelper.clamp(dYaw, lastTurnDYaw - maxYawAccel, lastTurnDYaw + maxYawAccel);
-        dPitch = MathHelper.clamp(dPitch, lastTurnDPitch - maxPitchAccel, lastTurnDPitch + maxPitchAccel);
-
-        if (Math.abs(dYaw) > Math.abs(dy)) dYaw = dy;
-        if (Math.abs(dPitch) > Math.abs(dp)) dPitch = dp;
-        dYaw = MathHelper.clamp(dYaw, -HumanStyle.yawMaxPerTick(), HumanStyle.yawMaxPerTick());
-        dPitch = MathHelper.clamp(dPitch, -HumanStyle.pitchMaxPerTick(), HumanStyle.pitchMaxPerTick());
-
-        float flick = FLICK.step(dy);
-        if (!Float.isNaN(flick)) {
-            flick = MathHelper.clamp(flick, -Math.min(maxYaw, 8.0F), Math.min(maxYaw, 8.0F));
-            dYaw = MathHelper.clamp(flick, lastTurnDYaw - maxYawAccel, lastTurnDYaw + maxYawAccel);
-        }
-
-        MinecraftClient client = MinecraftClient.getInstance();
-        if (client != null) {
-            double sens = client.options.getMouseSensitivity().getValue();
-            double f = sens * 0.6 + 0.2;
-            float gcd = (float) (f * f * f * 1.2);
-            if (gcd > 0.0001F) {
-                dYaw = Math.round(dYaw / gcd) * gcd;
-                dPitch = Math.round(dPitch / gcd) * gcd;
-            }
-        }
-        lastTurnDYaw = dYaw;
-        lastTurnDPitch = dPitch;
-        player.setYaw(player.getYaw() + dYaw);
-        player.setPitch(MathHelper.clamp(player.getPitch() + dPitch, -89.0F, 89.0F));
-        return left <= HumanStyle.chestLookSlackDeg();
     }
 
     /** The three rows of the inventory above the hotbar. */

@@ -456,26 +456,17 @@ final class AutoActions {
             }
             return false;
         }
-        if (arrivedTicks >= 8 && (arrivedTicks - 8) % 18 == 0) { // let the camera settle first
-            Vec3d eye = player.getEyePos();
-            Vec3d center = Vec3d.ofCenter(target);
-            Vec3d toChest = center.subtract(eye);
-            double dot = toChest.lengthSquared() > 1.0e-4
-                    ? toChest.normalize().dotProduct(player.getRotationVec(1.0F))
-                    : 1.0;
-            if (dot > 0.72) {
-                net.minecraft.util.hit.BlockHitResult hit = client.world.raycast(new net.minecraft.world.RaycastContext(
-                        eye, center,
-                        net.minecraft.world.RaycastContext.ShapeType.OUTLINE,
-                        net.minecraft.world.RaycastContext.FluidHandling.NONE, player));
-                if (hit.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK && PathFinder.sameChest(hit.getBlockPos(), target)) {
-                    client.interactionManager.interactBlock(player, Hand.MAIN_HAND, hit);
-                    player.swingHand(Hand.MAIN_HAND);
-                }
-            }
+        Vec3d point = HumanWalker.chestAimPoint(target);
+        if (arrivedTicks > 60 || !PathFinder.sees(player.getEyePos(), target)) {
+            point = Vec3d.ofCenter(target);
+        }
+        net.minecraft.util.hit.BlockHitResult hit = ChestAim.aim(player, target, point, true);
+        if (hit != null) {
+            client.interactionManager.interactBlock(player, Hand.MAIN_HAND, hit);
+            player.swingHand(Hand.MAIN_HAND);
         }
         arrivedTicks++;
-        if (arrivedTicks > 140) {
+        if (arrivedTicks > 200) {
             say(client, "Пропускаю сундук " + formatPos(target));
             return true;
         }

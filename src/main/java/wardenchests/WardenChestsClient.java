@@ -17,6 +17,7 @@ public final class WardenChestsClient implements ClientModInitializer {
         ChestConfig.load();
         HumanStyle.load();
         Trails.load();
+        ChestAim.load();
         ChestTracker.register();
         Loot.register();
 
@@ -30,6 +31,7 @@ public final class WardenChestsClient implements ClientModInitializer {
         KeyBinding walk = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.warden_chests.walk", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_G, category));
 
+        ClientTickEvents.END_CLIENT_TICK.register(ChestAim::tick);
         ClientTickEvents.END_CLIENT_TICK.register(Trails::tick);
         ClientTickEvents.END_CLIENT_TICK.register(Travel::tick);
         ClientTickEvents.END_CLIENT_TICK.register(HumanStyle::tick);

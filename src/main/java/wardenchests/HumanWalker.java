@@ -91,12 +91,17 @@ final class HumanWalker {
     private static Vec3d lastProgressAnchor;
     private static boolean baseGoalSkipped;
     private static int nearChestTicks;
+    private static Vec3d learnedStand;
 
     // HUD lock notification badge state
     private static String lockedNoticeText = "";
     private static long lockedNoticeUntilMs;
 
     private HumanWalker() {
+    }
+
+    static Vec3d chestAimPoint(BlockPos chest) {
+        return activeChestAimTarget != null && chest.equals(trackedGoal) ? activeChestAimTarget : Vec3d.ofCenter(chest);
     }
 
     static boolean isDriving() {
@@ -190,15 +195,17 @@ final class HumanWalker {
         updateGoalTracking(client.world, player, goal);
 
         double dist = player.getEyePos().distanceTo(next.centre());
-        if (dist <= activeOpenStopDist && PathFinder.sees(player.getEyePos(), goal)) {
+        boolean usable = dist <= 3.8 && PathFinder.sees(player.getEyePos(), goal);
+        nearChestTicks = usable ? nearChestTicks + 1 : 0;
+        if (canStepToStand(client.world, player)) {
+            driveTowards(client, learnedStand.add(0, 1.2, 0), false, false, world, goal, true);
+            return;
+        }
+        if (usable && (learnedStand != null || dist <= activeOpenStopDist || nearChestTicks > 60)) {
             releaseMoveKeys(client);
             driving = true;
             resetStuckState();
-            if (cfg.autoTurn || cfg.autoOpen) {
-                Vec3d aim = activeChestAimTarget != null ? activeChestAimTarget : next.centre();
-                lookHuman(client, player, aim, false, true);
-            }
-            return;
+            return; // Loot turns to the chest and opens it
         }
         List<BlockPos> path = PathFinder.path(goal);
         if (path.isEmpty()) {
@@ -238,6 +245,16 @@ final class HumanWalker {
         return false;
     }
 
+    /** Close to the learned spot with a free straight way to it: finish by walking there. */
+    private static boolean canStepToStand(World world, ClientPlayerEntity player) {
+        if (learnedStand == null || nearChestTicks > 60) {
+            return false;
+        }
+        double flat = Math.hypot(learnedStand.x - player.getX(), learnedStand.z - player.getZ());
+        return flat > 0.5 && flat <= 3.0 && Math.abs(learnedStand.y - player.getY()) <= 0.6
+                && PathFinder.canWalkStraight(world, player.getEntityPos(), BlockPos.ofFloored(learnedStand));
+    }
+
     private static boolean canGoDirect(ClientPlayerEntity player, BlockPos goal) {
         return Math.abs(goal.getY() - player.getY()) <= 1.5 && PathFinder.sees(player.getEyePos(), goal);
     }
@@ -271,9 +288,13 @@ final class HumanWalker {
                 && PathFinder.sees(player.getEyePos(), target);
         nearChestTicks = usable ? nearChestTicks + 1 : 0;
         // Stop where the player usually opens chests from; if that spot cannot be reached, open from here
-        if (usable && (player.squaredDistanceTo(center) <= stopDist * stopDist || nearChestTicks > 40)) {
+        if (canStepToStand(client.world, player)) {
+            driveTowards(client, learnedStand.add(0, 1.2, 0), false, false, null, target, false);
+            return false;
+        }
+        if (usable && (learnedStand != null || player.squaredDistanceTo(center) <= stopDist * stopDist
+                || nearChestTicks > 60)) {
             releaseMoveKeys(client);
-            lookHuman(client, player, activeChestAimTarget != null ? activeChestAimTarget : center, false, true);
             return true;
         }
         List<BlockPos> path = PathFinder.path(target);
@@ -327,6 +348,7 @@ final class HumanWalker {
     private static void pickOpenStanceForGoal(World world, ClientPlayerEntity player, BlockPos goal) {
         Vec3d center = Vec3d.ofCenter(goal);
         activeChestAimTarget = HumanStyle.sampleChestAimTarget(goal);
+        learnedStand = ChestAim.stand(world, ChestTracker.worldKey(MinecraftClient.getInstance()), goal);
         HumanStyle.ChestOpenStance stance = HumanStyle.sampleChestOpenStance();
         if (stance != null) {
             double candDist = MathHelper.clamp(stance.dist, 1.8, 3.6);
