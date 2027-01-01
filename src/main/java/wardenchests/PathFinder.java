@@ -168,7 +168,46 @@ final class PathFinder {
                 pos.getZ() + 0.5)) <= stopAt) {
             return true;
         }
-        return dx + dz == 1 && Math.abs(dy) <= 1 || dx + dz == 0 && dy == 1;
+        if (dx + dz == 1 && Math.abs(dy) <= 1 || dx + dz == 0 && dy == 1) {
+            return true;
+        }
+        // A chest set high or behind another: any spot it can be used from will do.
+        Vec3d eye = new Vec3d(pos.getX() + 0.5, pos.getY() + 1.62, pos.getZ() + 0.5);
+        return stopAt <= 0 && eye.squaredDistanceTo(Vec3d.ofCenter(goal)) <= 3.5 * 3.5 && sees(eye, goal);
+    }
+
+    /** No other block between the eyes and the chest; the other half of a double chest is fine. */
+    static boolean sees(Vec3d eye, BlockPos chest) {
+        MinecraftClient client = MinecraftClient.getInstance();
+        if (client.world == null || client.player == null) {
+            return false;
+        }
+        net.minecraft.util.hit.BlockHitResult hit = client.world.raycast(new net.minecraft.world.RaycastContext(
+                eye, Vec3d.ofCenter(chest), net.minecraft.world.RaycastContext.ShapeType.OUTLINE,
+                net.minecraft.world.RaycastContext.FluidHandling.NONE, client.player));
+        return hit.getType() == net.minecraft.util.hit.HitResult.Type.MISS || sameChest(hit.getBlockPos(), chest);
+    }
+
+    static boolean sameChest(BlockPos hit, BlockPos chest) {
+        World world = MinecraftClient.getInstance().world;
+        return hit.equals(chest) || hit.getManhattanDistance(chest) == 1 && hit.getY() == chest.getY()
+                && world.getBlockState(chest).getBlock() instanceof net.minecraft.block.ChestBlock
+                && world.getBlockState(hit).isOf(world.getBlockState(chest).getBlock());
+    }
+
+    /** Whether the player can head straight for this path block without running into anything. */
+    static boolean canWalkStraight(World world, Vec3d from, BlockPos to) {
+        double dx = to.getX() + 0.5 - from.x;
+        double dz = to.getZ() + 0.5 - from.z;
+        double top = Math.max(from.y, to.getY()) + 0.05;
+        int samples = (int) Math.ceil(Math.hypot(dx, dz) * 4);
+        for (int i = 1; i <= samples; i++) {
+            double t = (double) i / samples;
+            if (!free(world, from.x + dx * t, from.z + dz * t, top, top + 1.75)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static void search(World world, List<Vec3d> wardens) {

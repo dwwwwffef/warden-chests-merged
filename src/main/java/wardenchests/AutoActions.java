@@ -414,9 +414,10 @@ final class AutoActions {
         }
         if (!arrived) {
             waitTicks++;
-            if (waitTicks > 400) {
-                say(client, "Не дошёл до сундука " + formatPos(target));
-                cancel(client);
+            if (waitTicks > 900) {
+                say(client, "Не дошёл до сундука " + formatPos(target) + ", пропускаю");
+                HumanWalker.stop(client);
+                return true;
             }
             return false;
         }
@@ -432,7 +433,7 @@ final class AutoActions {
                         eye, center,
                         net.minecraft.world.RaycastContext.ShapeType.OUTLINE,
                         net.minecraft.world.RaycastContext.FluidHandling.NONE, player));
-                if (hit.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK && hit.getBlockPos().equals(target)) {
+                if (hit.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK && PathFinder.sameChest(hit.getBlockPos(), target)) {
                     client.interactionManager.interactBlock(player, Hand.MAIN_HAND, hit);
                     player.swingHand(Hand.MAIN_HAND);
                 }

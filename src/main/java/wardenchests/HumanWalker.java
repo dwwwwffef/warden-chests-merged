@@ -189,7 +189,7 @@ final class HumanWalker {
         updateGoalTracking(client.world, player, goal);
 
         double dist = player.getEyePos().distanceTo(next.centre());
-        if (dist <= activeOpenStopDist) {
+        if (dist <= activeOpenStopDist && PathFinder.sees(player.getEyePos(), goal)) {
             releaseMoveKeys(client);
             driving = true;
             resetStuckState();
@@ -201,7 +201,7 @@ final class HumanWalker {
         }
         List<BlockPos> path = PathFinder.path(goal);
         if (path.isEmpty()) {
-            if (dist <= CLOSE_GOAL_PRIORITY_DIST) {
+            if (dist <= CLOSE_GOAL_PRIORITY_DIST && canGoDirect(player, goal)) {
                 Vec3d targetVec = activeOpenTarget != null && dist > 2.2 ? activeOpenTarget : next.centre();
                 driveTowards(client, targetVec, false, false, world, goal, true);
                 return;
@@ -209,7 +209,21 @@ final class HumanWalker {
             stop(client);
             return;
         }
+        if (atDeadEnd(player, path)) {
+            stop(client); // the route watcher moves on to another chest
+            return;
+        }
         walkAlongPath(client, path, true, world, goal, true);
+    }
+
+    private static boolean canGoDirect(ClientPlayerEntity player, BlockPos goal) {
+        return Math.abs(goal.getY() - player.getY()) <= 1.5 && PathFinder.sees(player.getEyePos(), goal);
+    }
+
+    /** At the end of a path that stops short of the chest, for example right under it. */
+    private static boolean atDeadEnd(ClientPlayerEntity player, List<BlockPos> path) {
+        return !PathFinder.complete()
+                && path.get(path.size() - 1).getSquaredDistance(player.getBlockPos()) <= 2;
     }
 
     static boolean walkToBaseChest(MinecraftClient client, BlockPos target) {
@@ -231,18 +245,25 @@ final class HumanWalker {
         updateGoalTracking(client.world, player, target);
         Vec3d center = Vec3d.ofCenter(target);
         double stopDist = MathHelper.clamp(activeOpenStopDist, 2.0, 3.6);
-        if (player.squaredDistanceTo(center) <= stopDist * stopDist) {
-            stop(client);
+        if (player.getEyePos().squaredDistanceTo(center) <= 3.8 * 3.8
+                && PathFinder.sees(player.getEyePos(), target)) {
+            releaseMoveKeys(client);
             lookHuman(client, player, center, false, true);
             return true;
         }
         List<BlockPos> path = PathFinder.path(target);
         if (!path.isEmpty()) {
-            walkAlongPath(client, path, false, null, target, false);
-        } else {
+            if (atDeadEnd(player, path)) {
+                releaseMoveKeys(client);
+            } else {
+                walkAlongPath(client, path, false, null, target, false);
+            }
+        } else if (canGoDirect(player, target)) {
             Vec3d targetVec = activeOpenTarget != null && player.squaredDistanceTo(center) > 4.0
                     ? activeOpenTarget : center;
             driveTowards(client, targetVec, false, false, null, target, false);
+        } else {
+            releaseMoveKeys(client);
         }
         return false;
     }
@@ -345,7 +366,8 @@ final class HumanWalker {
                     aheadBonus = align * 0.9;
                 }
             }
-            double score = dist - aheadBonus;
+            // A path block one floor up or down is not near, even when it is right overhead
+            double score = dist - aheadBonus + 2.0 * Math.max(0.0, Math.abs(p.getY() - player.getY()) - 0.6);
             if (score < bestScore) {
                 bestScore = score;
                 nearest = i;
@@ -355,6 +377,10 @@ final class HumanWalker {
         // Adaptive look-ahead: farther when moving fast & straight, closer when turning
         int baseLook = allowSprint ? (hSpeed > 0.2 ? 4 : 3) : 2;
         int lookIdx = Math.min(path.size() - 1, nearest + baseLook);
+        while (lookIdx > nearest + 1
+                && !PathFinder.canWalkStraight(client.world, player.getEntityPos(), path.get(lookIdx))) {
+            lookIdx--;
+        }
         BlockPos prevPos = path.get(Math.min(path.size() - 1, nearest));
         BlockPos lookPos = path.get(lookIdx);
 
