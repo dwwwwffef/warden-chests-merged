@@ -65,9 +65,11 @@ public final class BaseScreen extends Screen {
             HumanWalker.setEnabled(client, false);
         });
 
-        button(px + 10, py + 238, halfW, "Команды (K / N)…", UiTheme.TEX_ICON_SETTINGS, UiTheme.ACCENT,
+        button(px + 10, py + 238, actW, "Сундуки…", UiTheme.TEX_ICON_CHESTS, UiTheme.EMERALD,
+                () -> client.setScreen(new BaseChestsScreen(this)));
+        button(px + 14 + actW, py + 238, actW, "Команды…", UiTheme.TEX_ICON_SETTINGS, UiTheme.ACCENT,
                 () -> client.setScreen(new CommandScreen(this)));
-        button(px + 16 + halfW, py + 238, halfW, "Назад", null, UiTheme.EMERALD, this::close);
+        button(px + 18 + actW * 2, py + 238, actW, "Назад", null, UiTheme.EMERALD, this::close);
     }
 
     private void addTargetedChest(boolean storage) {
