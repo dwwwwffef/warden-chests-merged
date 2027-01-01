@@ -24,7 +24,7 @@ import net.minecraft.world.World;
  * The search is spread over several ticks so the game does not stutter.
  */
 final class PathFinder {
-    private static final long BUDGET = 2_500_000L; // nanoseconds of each tick spent searching
+    private static final long BUDGET = 4_000_000L; // nanoseconds of each tick spent searching
     private static final int LIMIT = 60_000;
     private static final long REFRESH = 10_000L;
     /** What has already been looked up in this search; blocks are read many times otherwise. */
@@ -207,7 +207,7 @@ final class PathFinder {
             double hurt = damages.getOrDefault(pos, 0.0);
             Trails.from(client, pos).forEach((next, taken) -> {
                 double damage = Math.max(0, pos.getY() - next.getY() - 3);
-                if (hurt + damage <= budget) {
+                if (hurt + damage <= budget && clearLine(world, pos, next, taken.jump)) {
                     double price = Math.sqrt(pos.getSquaredDistance(next))
                             * Math.max(0.3, 0.7 - 0.08 * taken.times);
                     add(node, next, price + damage * 4.0, hurt + damage, wardens);
@@ -222,6 +222,27 @@ final class PathFinder {
                 }
             }
         }
+    }
+
+    /** A remembered step may only be used while nothing stands between its two blocks. */
+    private static boolean clearLine(World world, BlockPos from, BlockPos to, boolean jump) {
+        double a = floor(world, from);
+        double b = floor(world, to);
+        if (Double.isNaN(b)) {
+            return false;
+        }
+        double dx = to.getX() - from.getX();
+        double dz = to.getZ() - from.getZ();
+        double length = Math.hypot(dx, dz);
+        double top = Math.max(Double.isNaN(a) ? from.getY() : a, b) + (jump && length > 1.5 ? 1.0 : 0.0);
+        int samples = (int) Math.ceil(length * 4);
+        for (int i = 1; i < samples; i++) {
+            double t = (double) i / samples;
+            if (!free(world, from.getX() + 0.5 + dx * t, from.getZ() + 0.5 + dz * t, top, top + 1.8)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static void step(World world, Node node, double height, int dx, int dz, List<Vec3d> wardens) {

@@ -107,6 +107,10 @@ final class Loot {
                 }
             }
             if (window != chestWindow) {
+                if (ChestConfig.get().debug && client.player != null) {
+                    client.player.sendMessage(Text.literal("§e[Warden] Окно не распознано как сундук: клик по сундуку "
+                            + (used == 0 ? "не замечен" : (System.currentTimeMillis() - used) + " мс назад")), false);
+                }
                 return;
             }
             int x = Math.max(2, width / 2 - 88 - 98);
@@ -563,7 +567,10 @@ final class Loot {
         dPitch = MathHelper.clamp(dPitch, -HumanStyle.pitchMaxPerTick(), HumanStyle.pitchMaxPerTick());
 
         float flick = FLICK.step(dy);
-        if (!Float.isNaN(flick)) dYaw = flick;
+        if (!Float.isNaN(flick)) {
+            flick = MathHelper.clamp(flick, -Math.min(maxYaw, 10.0F), Math.min(maxYaw, 10.0F));
+            dYaw = MathHelper.clamp(flick, lastTurnDYaw - maxYawAccel, lastTurnDYaw + maxYawAccel);
+        }
 
         MinecraftClient client = MinecraftClient.getInstance();
         if (client != null) {

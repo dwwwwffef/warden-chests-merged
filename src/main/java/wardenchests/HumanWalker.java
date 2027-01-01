@@ -33,9 +33,9 @@ final class HumanWalker {
     private static final long REROUTE_COOLDOWN_MS = 3000L; // minimum 3.0s cooldown between reroutes
     private static final double CLOSE_GOAL_PRIORITY_DIST = 10.0; // prioritize nearby goal over reroute/search
     private static final double SOFT_CORRIDOR_HALF_WIDTH = 0.45;
-    private static final float MAX_YAW_STEP_HARD = 13.5f;
+    private static final float MAX_YAW_STEP_HARD = 10.0f;
     private static final float MAX_PITCH_STEP_HARD = 5.5f;
-    private static final float MAX_YAW_ACCEL = 4.2f;
+    private static final float MAX_YAW_ACCEL = 3.0f;
     private static final float MAX_PITCH_ACCEL = 1.5f;
     private static final float MIN_WALK_PITCH = -10.0f; // prevent tilting up into ceiling during pathing/avoidance
     private static final float MAX_WALK_PITCH = 28.0f;
@@ -139,10 +139,13 @@ final class HumanWalker {
             notifyLocked(client);
             return false;
         }
+        boolean was = ChestConfig.get().autoWalk;
         ChestConfig.get().autoWalk = enabled;
         ChestConfig.save();
         if (!enabled) {
-            stop(client);
+            AutoActions.cancel(client);
+        } else if (!was) {
+            AutoActions.onWalkEnabled(client);
         }
         return true;
     }
@@ -833,8 +836,16 @@ final class HumanWalker {
         dPitch = MathHelper.clamp(dPitch, -maxPitch, maxPitch);
 
         // Big turns replay the player's own flick instead of the smooth glide
-        float flick = FLICK.step(effectiveYawDiff);
-        if (!Float.isNaN(flick)) dYaw = flick;
+        // The flick only shapes big turns and never exceeds the speed and acceleration limits
+        if (Math.abs(effectiveYawDiff) > 45.0f) {
+            float flick = FLICK.step(effectiveYawDiff);
+            if (!Float.isNaN(flick)) {
+                flick = MathHelper.clamp(flick, -maxYaw, maxYaw);
+                dYaw = MathHelper.clamp(flick, lastAppliedDYaw - maxYawAccel, lastAppliedDYaw + maxYawAccel);
+            }
+        } else {
+            FLICK.reset();
+        }
 
         // Quantize to player's real Minecraft mouse sensitivity GCD
         float gcd = mouseGcd(client);

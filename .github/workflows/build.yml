@@ -2,7 +2,7 @@ name: Build Warden Chests Merged
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, fix-camera-cycle ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:

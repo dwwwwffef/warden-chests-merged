@@ -112,6 +112,45 @@ final class AutoActions {
         waitTicks = 0;
     }
 
+    /**
+     * Walking has just been switched on: go home first when away from the city, or when something
+     * is needed, then unload, restock and return to the warden.
+     */
+    static void onWalkEnabled(MinecraftClient client) {
+        ChestConfig cfg = ChestConfig.get();
+        if (client == null || client.player == null || client.world == null || phase != Phase.IDLE
+                || !cfg.autoBaseLogistics) {
+            return;
+        }
+        boolean storage = !allStoragePositions(client).isEmpty();
+        boolean supply = !allSupplyPositions(client).isEmpty();
+        if (!storage && !supply) {
+            warn(client, "Не добавлены сундуки склада и припасов: J → База → «+ Сундук…», глядя на сундук");
+            return;
+        }
+        if (cfg.potionKey.isEmpty()) {
+            warn(client, "Зелье не задано: J → База → «Зелье из руки»");
+        }
+        String potion = extractId(cfg.potionKey);
+        String food = extractId(cfg.foodKey);
+        boolean needed = countFreeMainSlots(client) <= cfg.freeSlots
+                || supply && !potion.isEmpty() && countItemEverywhere(client, potion) == 0
+                || supply && !food.isEmpty() && countItemEverywhere(client, food) == 0;
+        boolean atBase = isNearBaseChests(client, 24.0);
+        if (!atBase && ChestTracker.nearCity(client) && !needed) {
+            return; // already in the city with everything: just walk the route
+        }
+        autoTriggered = true;
+        chestIdx = 0;
+        waitTicks = 0;
+        homeReason = "старт цикла";
+        phase = atBase ? Phase.WAITING_PVP_STORAGE : Phase.WAITING_PVP_HOME;
+    }
+
+    private static void warn(MinecraftClient client, String text) {
+        client.player.sendMessage(Text.literal("§e[Warden] §f" + text), false);
+    }
+
     static void cancel(MinecraftClient client) {
         phase = Phase.IDLE;
         currentTarget = null;
@@ -201,7 +240,8 @@ final class AutoActions {
                 if (Travel.sendWithAnarchy(client, cfg.homeAnarchy, cfg.homeCommand, false)) {
                     lastHomeTpMs = System.currentTimeMillis();
                     say(client, "Авто-ТП домой: " + homeReason);
-                    if (cfg.autoBaseLogistics && !allStoragePositions(client).isEmpty()) {
+                    if (cfg.autoBaseLogistics && (!allStoragePositions(client).isEmpty()
+                            || !allSupplyPositions(client).isEmpty())) {
                         waitTicks = 0;
                         phase = Phase.WAITING_HOME_ARRIVAL;
                     } else {
@@ -353,7 +393,7 @@ final class AutoActions {
     private static void finishLogistics(MinecraftClient client, ChestConfig cfg) {
         HumanWalker.stop(client);
         say(client, "Базовая логистика завершена");
-        if (autoTriggered && cfg.autoReturnToWarden) {
+        if (autoTriggered && (cfg.autoReturnToWarden || cfg.autoWalk)) {
             phase = Phase.WAITING_PVP_RETURN;
         } else {
             cancel(client);
