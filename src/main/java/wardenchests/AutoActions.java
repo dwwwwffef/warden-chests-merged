@@ -281,7 +281,7 @@ final class AutoActions {
                     return;
                 }
                 List<BlockPos> list = allStoragePositions(client);
-                if (chestIdx >= list.size()) {
+                if (chestIdx >= list.size() || !hasSomethingToStore(client)) {
                     finishStorageThenSupply(client, cfg);
                     return;
                 }
@@ -361,6 +361,16 @@ final class AutoActions {
             }
             default -> cancel(client);
         }
+    }
+
+    private static boolean hasSomethingToStore(MinecraftClient client) {
+        for (int i = 9; i < 36; i++) {
+            ItemStack stack = client.player.getInventory().getStack(i);
+            if (!stack.isEmpty() && !Base.isFood(stack) && !Base.isPotion(stack)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isNearBaseChests(MinecraftClient client, double maxDist) {
@@ -462,15 +472,8 @@ final class AutoActions {
         int totalSlots = handler.slots.size();
 
         if (!storage) {
-            String foodId = extractId(cfg.foodKey);
-            String potionId = extractId(cfg.potionKey);
-            if (!foodId.isEmpty() && countItemEverywhere(client, foodId) < cfg.foodCount
-                    && moveOneMatching(client, handler, chestSize, foodId)) {
-                transferDelayTicks = delayTicks;
-                return false;
-            }
-            if (!potionId.isEmpty() && countItemEverywhere(client, potionId) < cfg.potionCount
-                    && moveOneMatching(client, handler, chestSize, potionId)) {
+            // Takes only as many as are missing, not whole stacks.
+            if (Loot.restock(client, handler)) {
                 transferDelayTicks = delayTicks;
                 return false;
             }
@@ -491,19 +494,6 @@ final class AutoActions {
             client.player.closeHandledScreen();
             return true;
         }
-    }
-
-    private static boolean moveOneMatching(MinecraftClient client, GenericContainerScreenHandler handler,
-                                           int chestSize, String targetId) {
-        for (int i = 0; i < chestSize; i++) {
-            ItemStack stack = handler.getSlot(i).getStack();
-            if (!stack.isEmpty() && Registries.ITEM.getId(stack.getItem()).toString().equals(targetId)) {
-                client.interactionManager.clickSlot(
-                        handler.syncId, i, 0, SlotActionType.QUICK_MOVE, client.player);
-                return true;
-            }
-        }
-        return false;
     }
 
     private static void tickConsumables(MinecraftClient client, ChestConfig cfg, ClientPlayerEntity player) {

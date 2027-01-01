@@ -210,7 +210,7 @@ final class Loot {
     }
 
     /** Takes one stack, or part of one, of whatever supply is short. */
-    private static boolean restock(MinecraftClient client, ScreenHandler handler) {
+    static boolean restock(MinecraftClient client, ScreenHandler handler) {
         for (Slot slot : handler.slots) {
             ItemStack stack = slot.getStack();
             if (slot.inventory == client.player.getInventory() || TRIES.getOrDefault(slot.id, 0) >= 3) {
