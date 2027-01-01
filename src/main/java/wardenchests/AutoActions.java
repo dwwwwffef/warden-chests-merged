@@ -46,6 +46,7 @@ final class AutoActions {
     private static int waitTicks;
     private static int arrivedTicks;
     private static int transferDelayTicks;
+    private static int storeClicks;
     private static int respawnDelayTicks = -1;
     private static long lastHomeTpMs;
     private static Vec3d homeTpStartPos;
@@ -299,13 +300,20 @@ final class AutoActions {
                 PathFinder.tick(client, currentTarget, 0, List.of());
                 if (walkAndOpen(client, currentTarget)) {
                     phase = Phase.TRANSFER_STORAGE;
+                    transferDelayTicks = 10;
+                    storeClicks = 0;
                 }
             }
             case TRANSFER_STORAGE -> {
                 if (tickTransfer(client, true)) {
                     chestIdx++;
-                    if (countFreeMainSlots(client) > cfg.freeSlots || chestIdx >= allStoragePositions(client).size()) {
+                    if (!hasSomethingToStore(client)) {
                         finishStorageThenSupply(client, cfg);
+                    } else if (chestIdx >= allStoragePositions(client).size()) {
+                        // Every chest has been tried and items are left: do not go back with them.
+                        warn(client, "Все сундуки склада полные — освободи место или добавь ещё. Цикл остановлен");
+                        cancel(client);
+                        HumanWalker.setEnabled(client, false);
                     } else {
                         phase = Phase.WAITING_PVP_STORAGE;
                     }
@@ -335,6 +343,7 @@ final class AutoActions {
                 PathFinder.tick(client, currentTarget, 0, List.of());
                 if (walkAndOpen(client, currentTarget)) {
                     phase = Phase.TRANSFER_SUPPLY;
+                    transferDelayTicks = 10;
                 }
             }
             case TRANSFER_SUPPLY -> {
@@ -361,6 +370,18 @@ final class AutoActions {
             }
             default -> cancel(client);
         }
+    }
+
+    /** Whether the chest part of the window can still take some of this stack. */
+    private static boolean fits(GenericContainerScreenHandler handler, int chestSize, ItemStack stack) {
+        for (int i = 0; i < chestSize; i++) {
+            ItemStack there = handler.getSlot(i).getStack();
+            if (there.isEmpty() || ItemStack.areItemsAndComponentsEqual(there, stack)
+                    && there.getCount() < there.getMaxCount()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean hasSomethingToStore(MinecraftClient client) {
@@ -403,7 +424,7 @@ final class AutoActions {
     private static void finishLogistics(MinecraftClient client, ChestConfig cfg) {
         HumanWalker.stop(client);
         say(client, "Базовая логистика завершена");
-        if (autoTriggered && (cfg.autoReturnToWarden || cfg.autoWalk)) {
+        if (autoTriggered && cfg.autoReturnToWarden) {
             phase = Phase.WAITING_PVP_RETURN;
         } else {
             cancel(client);
@@ -484,7 +505,9 @@ final class AutoActions {
             int invEnd = totalSlots - 9;
             for (int i = invStart; i < invEnd; i++) {
                 ItemStack stack = handler.getSlot(i).getStack();
-                if (!stack.isEmpty() && !Base.isFood(stack) && !Base.isPotion(stack)) {
+                if (!stack.isEmpty() && !Base.isFood(stack) && !Base.isPotion(stack)
+                        && storeClicks < 60 && fits(handler, chestSize, stack)) {
+                    storeClicks++;
                     client.interactionManager.clickSlot(
                             handler.syncId, i, 0, SlotActionType.QUICK_MOVE, client.player);
                     transferDelayTicks = delayTicks;
